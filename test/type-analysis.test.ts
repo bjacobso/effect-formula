@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -372,5 +373,409 @@ describe("AST type analysis", () => {
         ],
       },
     ]);
+  });
+
+  it("analyzes additional Small Group text functions", () => {
+    expect(analyze('=PROPER("hello world")')).toEqual({ types: ["Text"], diagnostics: [] });
+    expect(analyze('=REPLACE("abcdef";2;3;"XY")')).toEqual({ types: ["Text"], diagnostics: [] });
+    expect(analyze('=SUBSTITUTE("a_b_c";"_";":")')).toEqual({ types: ["Text"], diagnostics: [] });
+    expect(analyze('=SUBSTITUTE("a_b_c";"_";":";2)')).toEqual({
+      types: ["Text"],
+      diagnostics: [],
+    });
+    expect(analyze('=SUBSTITUTE("a_b_c";"_";":";"bad")')).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[3]",
+          severity: "definite",
+          message: "Cannot guarantee conversion to Number",
+        },
+      ],
+    });
+    expect(analyze('=REPLACE("abc";1;2)')).toEqual({
+      types: ["Error"],
+      diagnostics: [{ path: "root", severity: "definite", message: "REPLACE expects 4 arguments" }],
+    });
+    expect(analyze('=SUBSTITUTE("a";"b")')).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        { path: "root", severity: "definite", message: "SUBSTITUTE expects 3 to 4 arguments" },
+      ],
+    });
+  });
+
+  it("analyzes date and time functions with runtime coercion rules", () => {
+    expect(analyze("=NOW()+TODAY()+DATE(2025;1;15)+TIME(12;30;0)")).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze('=YEAR("2025-02-28")+MONTH(45000)+DAY("2025-02-28 10:20:30")')).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze('=HOUR("14:30:05")+MINUTE("08:15")+SECOND(0.5)')).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze('=WEEKDAY("2025-02-28")')).toEqual({ types: ["Number"], diagnostics: [] });
+    expect(analyze('=WEEKDAY("2025-02-28";2)')).toEqual({ types: ["Number"], diagnostics: [] });
+    expect(analyze('=YEAR("2025-02-30")')).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[0]",
+          severity: "definite",
+          message: "Cannot guarantee conversion to Date",
+        },
+      ],
+    });
+    expect(analyze('=HOUR("25:00")')).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[0]",
+          severity: "definite",
+          message: "Cannot guarantee conversion to Date or Time",
+        },
+      ],
+    });
+    expect(analyze("=YEAR([stamp])", { "field:stamp": "Text" })).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [
+        {
+          path: "root.args[0]",
+          severity: "possible",
+          message: "Cannot guarantee conversion to Date",
+        },
+      ],
+    });
+    expect(analyze("=DAY(TRUE())")).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[0]",
+          severity: "definite",
+          message: "Cannot guarantee conversion to Date",
+        },
+      ],
+    });
+    expect(analyze('=WEEKDAY("2025-02-28";"bad")')).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[1]",
+          severity: "definite",
+          message: "Cannot guarantee conversion to Number",
+        },
+      ],
+    });
+    expect(analyze("=TODAY(1)")).toEqual({
+      types: ["Error"],
+      diagnostics: [{ path: "root", severity: "definite", message: "TODAY expects 0 arguments" }],
+    });
+  });
+
+  it("analyzes financial functions including optional parameters and cashflow sequences", () => {
+    expect(analyze("=SLN(1000;100;5)+SYD(1000;100;5;1)+DDB(1000;100;5;1)")).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze("=DDB(1000;100;5;1;1.5)")).toEqual({ types: ["Number"], diagnostics: [] });
+    expect(analyze("=FV(0.05;10;-100)+PV(0.05;10;-100;0;1)+PMT(0.05;10;1000)")).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze("=NPER(0.05;-100;1000;0;1)+RATE(10;-100;800;0;0;0.1)")).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(
+      analyze("=NPV(0.1;A1:A3)", { "cell:A1": "Number", "cell:A2": "Number", "cell:A3": "Text" }),
+    ).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze("=NPV(0.1)")).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        { path: "root", severity: "definite", message: "NPV expects at least 2 arguments" },
+      ],
+    });
+    expect(analyze("=IRR(A1:A2)", { "cell:A1": "Number", "cell:A2": "Number" })).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [],
+    });
+    expect(analyze("=IRR(A1:A2;0.1)", { "cell:A1": "Number", "cell:A2": "Text" })).toEqual({
+      types: ["Error"],
+      diagnostics: [],
+    });
+    expect(analyze('=IRR(A1:A2;"bad")', { "cell:A1": "Number", "cell:A2": "Number" })).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[1]",
+          severity: "definite",
+          message: "Cannot guarantee conversion to Number",
+        },
+      ],
+    });
+    expect(analyze("=RATE(10;-100)")).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        { path: "root", severity: "definite", message: "RATE expects 3 to 6 arguments" },
+      ],
+    });
+  });
+
+  it("analyzes variadic logical functions AND and OR", () => {
+    expect(analyze("=AND(TRUE();1;A1:A2)", { "cell:A1": "Number", "cell:A2": "Text" })).toEqual({
+      types: ["Boolean"],
+      diagnostics: [],
+    });
+    expect(analyze("=OR(FALSE();A1:A2)", { "cell:A1": "Number", "cell:A2": "Error" })).toEqual({
+      types: ["Error"],
+      diagnostics: [],
+    });
+    expect(analyze('=AND("yes")')).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[0]",
+          severity: "definite",
+          message: "Cannot guarantee conversion to Boolean",
+        },
+      ],
+    });
+    expect(analyze("=OR()")).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        { path: "root", severity: "definite", message: "OR expects at least 1 argument" },
+      ],
+    });
+  });
+
+  it("analyzes PRODUCT and dispersion statistics with sample-size requirements", () => {
+    expect(analyze("=PRODUCT(A1:A2)", { "cell:A1": "Number", "cell:A2": "Text" })).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze("=STDEV(1;2)+VAR(1;2)+STDEVP(1)+VARP(1)")).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze("=STDEV(1)")).toEqual({ types: ["Error"], diagnostics: [] });
+    expect(analyze("=VAR(A1:A2)", { "cell:A1": "Number", "cell:A2": ["Number", "Text"] })).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [],
+    });
+    expect(analyze("=STDEVP(A1:A2)", { "cell:A1": "Text", "cell:A2": "Boolean" })).toEqual({
+      types: ["Error"],
+      diagnostics: [],
+    });
+  });
+
+  it("analyzes conditional aggregates COUNTIF, SUMIF, and AVERAGEIF", () => {
+    const cells = {
+      "cell:A1": "Text" as const,
+      "cell:A2": "Text" as const,
+      "cell:B1": "Number" as const,
+      "cell:B2": "Number" as const,
+    };
+    expect(analyze('=COUNTIF(A1:A2;"a")', cells)).toEqual({ types: ["Number"], diagnostics: [] });
+    expect(analyze('=SUMIF(A1:A2;"a";B1:B2)', cells)).toEqual({
+      types: ["Number"],
+      diagnostics: [],
+    });
+    expect(analyze('=AVERAGEIF(A1:A2;"a";B1:B2)', cells)).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [],
+    });
+    expect(
+      analyze('=AVERAGEIF(A1:A2;"a";B1:B2)', {
+        "cell:A1": "Text",
+        "cell:A2": "Text",
+        "cell:B1": "Text",
+        "cell:B2": "Boolean",
+      }),
+    ).toEqual({ types: ["Error"], diagnostics: [] });
+    expect(analyze('=COUNTIF([items];"a")', { "field:items": "Range" })).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[0]",
+          severity: "definite",
+          message: "COUNTIF expects a cell reference or range",
+        },
+      ],
+    });
+    expect(analyze("=SUMIF(A1:A2;B1:B2)", cells)).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[1]",
+          severity: "definite",
+          message: "A range cannot be used as a scalar",
+        },
+      ],
+    });
+    expect(analyze('=COUNTIF(A1:A2;"a";B1:B2)', cells)).toEqual({
+      types: ["Error"],
+      diagnostics: [{ path: "root", severity: "definite", message: "COUNTIF expects 2 arguments" }],
+    });
+  });
+
+  it("analyzes lookup and reference functions INDEX, MATCH, HLOOKUP, and VLOOKUP", () => {
+    const table = {
+      "cell:A1": "Text" as const,
+      "cell:B1": "Number" as const,
+      "cell:A2": "Text" as const,
+      "cell:B2": "Boolean" as const,
+    };
+    expect(analyze('=MATCH("a";A1:A2;0)', table)).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [],
+    });
+    expect(analyze('=MATCH("a";A1:B2;0)', table)).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[1]",
+          severity: "definite",
+          message: "MATCH expects a single row or column",
+        },
+      ],
+    });
+    expect(analyze('=VLOOKUP("a";A1:B2;2;FALSE())', table)).toEqual({
+      types: ["Error", "Number", "Boolean"],
+      diagnostics: [],
+    });
+    expect(analyze('=HLOOKUP("a";A1:B2;1)', table)).toEqual({
+      types: ["Error", "Text", "Number"],
+      diagnostics: [],
+    });
+    expect(analyze('=VLOOKUP("a";A1:B2;3)', table)).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[2]",
+          severity: "definite",
+          message: "VLOOKUP index is out of range",
+        },
+      ],
+    });
+    expect(analyze("=INDEX(A1:B2;1;2)", table)).toEqual({ types: ["Number"], diagnostics: [] });
+    expect(analyze("=INDEX(A1:B2;1)", table)).toEqual({ types: ["Range"], diagnostics: [] });
+    expect(analyze("=INDEX(A1:B2;;2)", table)).toEqual({ types: ["Range"], diagnostics: [] });
+    expect(analyze("=INDEX(A1:B2;3;1)", table)).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        { path: "root", severity: "definite", message: "INDEX position is out of range" },
+      ],
+    });
+    expect(
+      analyze("=INDEX(A1:B2;[r];[c])", { ...table, "field:r": "Number", "field:c": "Number" }),
+    ).toEqual({
+      types: ["Error", "Range", "Text", "Number", "Boolean"],
+      diagnostics: [],
+    });
+  });
+
+  it("analyzes database functions and field specifications", () => {
+    const sheet = {
+      "cell:A1": "Text" as const,
+      "cell:B1": "Text" as const,
+      "cell:A2": "Text" as const,
+      "cell:B2": "Number" as const,
+      "cell:D1": "Text" as const,
+      "cell:D2": "Text" as const,
+    };
+    expect(analyze('=DSUM(A1:B2;"Amount";D1:D2)', sheet)).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [],
+    });
+    expect(analyze("=DCOUNT(A1:B2;;D1:D2)", sheet)).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [],
+    });
+    expect(analyze("=DCOUNTA(A1:B2;;D1:D2)", sheet)).toEqual({
+      types: ["Number", "Error"],
+      diagnostics: [],
+    });
+    expect(analyze('=DGET(A1:B2;"Amount";D1:D2)', sheet)).toEqual({
+      types: ["Error", "Text", "Number"],
+      diagnostics: [],
+    });
+    expect(analyze("=DSUM(A1:B2;;D1:D2)", sheet)).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[1]",
+          severity: "definite",
+          message: "Invalid database field specification",
+        },
+      ],
+    });
+    expect(analyze('=DAVERAGE(A1:B2;"Amount";D1:D1)', sheet)).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        {
+          path: "root.args[2]",
+          severity: "definite",
+          message: "DAVERAGE criteria range must have at least 2 rows",
+        },
+      ],
+    });
+    expect(analyze('=DMAX(1;"Amount";D1:D2)', sheet)).toEqual({
+      types: ["Error"],
+      diagnostics: [
+        { path: "root.args[0]", severity: "definite", message: "DMAX expects a range" },
+      ],
+    });
+  });
+
+  it("respects function profile overrides and removals for expanded built-ins", () => {
+    const profile = configureFunctions({
+      register: {
+        DATE: () => Effect.succeed(number(0)),
+        VLOOKUP: () => Effect.succeed(number(1)),
+      },
+      signatures: {
+        date: { parameters: ["Text"], returns: "Text" },
+      },
+      remove: ["SUMIF", "PROPER", "DGET"],
+    });
+    const results = Effect.gen(function* () {
+      const registry = yield* FunctionRegistry;
+      return [
+        yield* analyzeFormulaTypes(parseSync('=DATE("2025-01-01")'), {}, registry),
+        yield* analyzeFormulaTypes(parseSync('=VLOOKUP("a";A1:B2;2)'), {}, registry),
+        yield* analyzeFormulaTypes(parseSync('=SUMIF(A1:A2;">0")'), {}, registry),
+        yield* analyzeFormulaTypes(parseSync('=PROPER("hi")'), {}, registry),
+        yield* analyzeFormulaTypes(parseSync('=DGET(A1:B2;"x";D1:D2)'), {}, registry),
+      ];
+    }).pipe(Effect.provide(profile));
+    expect(Effect.runSync(results)).toEqual([
+      { types: ["Text"], diagnostics: [] },
+      { types: ["Unknown"], diagnostics: [] },
+      { types: ["Error"], diagnostics: [] },
+      { types: ["Error"], diagnostics: [] },
+      { types: ["Error"], diagnostics: [] },
+    ]);
+  });
+
+  it("recognizes every ODF 1.4 Small Group function in static type analysis", () => {
+    const inventory = JSON.parse(
+      readFileSync(
+        new URL("../conformance/openformula-1.4-inventory.json", import.meta.url),
+        "utf8",
+      ),
+    ) as { groups: readonly { name: string; functions: readonly { name: string }[] }[] };
+    const small = inventory.groups.find((group) => group.name === "small")!;
+    expect(small.functions.length).toBeGreaterThan(100);
+    for (const { name } of small.functions) {
+      const result = analyze(`=${name}()`);
+      expect(result.types, `${name} should not fall through as Unknown`).not.toEqual(["Unknown"]);
+    }
   });
 });

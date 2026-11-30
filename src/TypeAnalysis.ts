@@ -1,6 +1,11 @@
 import { Effect, Option } from "effect";
 import type { FormulaAnalysisOptions } from "./Analysis.js";
-import { type FunctionRegistryService, rangeKeys } from "./Engine.js";
+import {
+  type FunctionRegistryService,
+  offsetReferenceKeys,
+  rangeKeys,
+  referenceKeys,
+} from "./Engine.js";
 import type { FormulaType, FunctionSignature } from "./FunctionSignature.js";
 import type { Ast, SourceSpan } from "./Parser.js";
 import { isError, toBoolean, toNumber } from "./Value.js";
@@ -12,12 +17,23 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   ATAN: { parameters: ["Number"], returns: "Number" },
   ATAN2: { parameters: ["Number", "Number"], returns: "Number" },
   COS: { parameters: ["Number"], returns: "Number" },
+  DATE: { parameters: ["Number", "Number", "Number"], returns: "Number" },
+  DDB: {
+    parameters: ["Number", "Number", "Number", "Number"],
+    optionalParameters: ["Number"],
+    returns: "Number",
+  },
   DEGREES: { parameters: ["Number"], returns: "Number" },
   EVEN: { parameters: ["Number"], returns: "Number" },
   EXACT: { parameters: ["Text", "Text"], returns: "Boolean" },
   EXP: { parameters: ["Number"], returns: "Number" },
   FACT: { parameters: ["Number"], returns: "Number" },
   FIND: { parameters: ["Text", "Text"], optionalParameters: ["Number"], returns: "Number" },
+  FV: {
+    parameters: ["Number", "Number", "Number"],
+    optionalParameters: ["Number", "Number"],
+    returns: "Number",
+  },
   INT: { parameters: ["Number"], returns: "Number" },
   ISBLANK: { parameters: ["Value"], returns: "Boolean" },
   ISERR: { parameters: ["Value"], returns: "Boolean" },
@@ -27,8 +43,8 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   ISNONTEXT: { parameters: ["Value"], returns: "Boolean" },
   ISNUMBER: { parameters: ["Value"], returns: "Boolean" },
   ISTEXT: { parameters: ["Value"], returns: "Boolean" },
-  LEN: { parameters: ["Text"], returns: "Number" },
   LEFT: { parameters: ["Text"], optionalParameters: ["Number"], returns: "Text" },
+  LEN: { parameters: ["Text"], returns: "Number" },
   LN: { parameters: ["Number"], returns: "Number" },
   LOG: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
   LOG10: { parameters: ["Number"], returns: "Number" },
@@ -37,20 +53,107 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   MOD: { parameters: ["Number", "Number"], returns: "Number" },
   NA: { parameters: [], returns: "Error" },
   NOT: { parameters: ["Boolean"], returns: "Boolean" },
+  NOW: { parameters: [], returns: "Number" },
+  NPER: {
+    parameters: ["Number", "Number", "Number"],
+    optionalParameters: ["Number", "Number"],
+    returns: "Number",
+  },
   ODD: { parameters: ["Number"], returns: "Number" },
   PI: { parameters: [], returns: "Number" },
+  PMT: {
+    parameters: ["Number", "Number", "Number"],
+    optionalParameters: ["Number", "Number"],
+    returns: "Number",
+  },
   POWER: { parameters: ["Number", "Number"], returns: "Number" },
+  PROPER: { parameters: ["Text"], returns: "Text" },
+  PV: {
+    parameters: ["Number", "Number", "Number"],
+    optionalParameters: ["Number", "Number"],
+    returns: "Number",
+  },
   RADIANS: { parameters: ["Number"], returns: "Number" },
+  RATE: {
+    parameters: ["Number", "Number", "Number"],
+    optionalParameters: ["Number", "Number", "Number"],
+    returns: "Number",
+  },
+  REPLACE: { parameters: ["Text", "Number", "Number", "Text"], returns: "Text" },
   REPT: { parameters: ["Text", "Number"], returns: "Text" },
   RIGHT: { parameters: ["Text"], optionalParameters: ["Number"], returns: "Text" },
   ROUND: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
   SIN: { parameters: ["Number"], returns: "Number" },
+  SLN: { parameters: ["Number", "Number", "Number"], returns: "Number" },
   SQRT: { parameters: ["Number"], returns: "Number" },
+  SUBSTITUTE: {
+    parameters: ["Text", "Text", "Text"],
+    optionalParameters: ["Number"],
+    returns: "Text",
+  },
+  SYD: { parameters: ["Number", "Number", "Number", "Number"], returns: "Number" },
   TAN: { parameters: ["Number"], returns: "Number" },
+  TIME: { parameters: ["Number", "Number", "Number"], returns: "Number" },
+  TODAY: { parameters: [], returns: "Number" },
   TRIM: { parameters: ["Text"], returns: "Text" },
   TRUNC: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
   UPPER: { parameters: ["Text"], returns: "Text" },
 };
+
+const datePartFunctions = new Set(["DAY", "HOUR", "MINUTE", "MONTH", "SECOND", "WEEKDAY", "YEAR"]);
+const timePartFunctions = new Set(["HOUR", "MINUTE", "SECOND"]);
+const databaseFunctions = new Set([
+  "DAVERAGE",
+  "DCOUNT",
+  "DCOUNTA",
+  "DGET",
+  "DMAX",
+  "DMIN",
+  "DPRODUCT",
+  "DSTDEV",
+  "DSTDEVP",
+  "DSUM",
+  "DVAR",
+  "DVARP",
+]);
+const numberSequenceMinCount: Readonly<Record<string, number>> = {
+  SUM: 0,
+  MIN: 0,
+  MAX: 0,
+  PRODUCT: 0,
+  AVERAGE: 1,
+  STDEVP: 1,
+  VARP: 1,
+  STDEV: 2,
+  VAR: 2,
+};
+
+function isValidDateText(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] ?? 0);
+  const minute = Number(match[5] ?? 0);
+  const second = Number(match[6] ?? 0);
+  if (hour >= 24 || minute >= 60 || second >= 60) return false;
+  const check = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() + 1 === month &&
+    check.getUTCDate() === day
+  );
+}
+
+function isValidTimeText(value: string): boolean {
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  if (!match) return false;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = Number(match[3] ?? 0);
+  return hour < 24 && minute < 60 && second < 60;
+}
 export interface TypeDiagnostic {
   readonly path: string;
   readonly severity: "definite" | "possible";
@@ -144,6 +247,123 @@ export const analyzeFormulaTypes = (
           `Cannot guarantee conversion to ${target}`,
         );
       return unique(result);
+    };
+    const knownInteger = (node: Ast): Option.Option<number> => {
+      if (node._tag === "Missing") return Option.some(0);
+      if (node._tag !== "Literal") return Option.none();
+      const converted = toNumber(node.value);
+      return isError(converted) ? Option.none() : Option.some(Math.trunc(converted.value));
+    };
+    const expandCellTypes = (
+      keys: readonly string[],
+      node: Ast,
+      argPath: string,
+    ): { readonly types: readonly (readonly FormulaType[])[]; readonly hasUnknown: boolean } => {
+      let hasUnknown = false;
+      const types = keys.map((key): readonly FormulaType[] => {
+        const declared = Option.fromNullable(inputTypes[key]);
+        if (Option.isNone(declared)) {
+          hasUnknown = true;
+          return ["Unknown"];
+        }
+        const entry = typeof declared.value === "string" ? [declared.value] : declared.value;
+        if (entry.includes("Unknown")) hasUnknown = true;
+        return entry;
+      });
+      if (hasUnknown) report(node, argPath, "possible", "Type of some range cells is unknown");
+      return { types, hasUnknown };
+    };
+    const analyzeNumberSequence = (args: readonly Ast[], path: string, offset: number) => {
+      let certainNumbers = 0;
+      let possibleNumbers = 0;
+      let definiteError = false;
+      let possibleError = false;
+      let unknown = false;
+      for (const [index, arg] of args.entries()) {
+        const argPath = `${path}.args[${offset + index}]`;
+        const referenced = arg._tag === "Reference" || arg._tag === "Range";
+        let candidates: readonly (readonly FormulaType[])[];
+        if (arg._tag === "Range") {
+          const cells = rangeKeys(arg.start, arg.end, options.maxRangeCells ?? 10000, options.grid);
+          if (Option.isNone(cells)) {
+            report(arg, argPath, "definite", "Cannot expand range");
+            definiteError = true;
+            continue;
+          }
+          const expanded = expandCellTypes(cells.value.flat(), arg, argPath);
+          if (expanded.hasUnknown) unknown = true;
+          candidates = expanded.types;
+        } else candidates = [infer(arg, argPath)];
+        for (const types of candidates) {
+          const converted = referenced
+            ? unique([
+                ...types.filter(
+                  (type) => type === "Number" || type === "Error" || type === "Unknown",
+                ),
+                ...(types.includes("Range")
+                  ? [arg._tag === "Range" ? ("Error" as const) : ("Unknown" as const)]
+                  : []),
+              ])
+            : unique([
+                ...(types.includes("Blank") ? ["Blank" as const] : []),
+                ...(types.includes("Range") ? ["Unknown" as const] : []),
+                ...conversion(
+                  arg,
+                  types.filter((type) => type !== "Blank" && type !== "Range"),
+                  "Number",
+                  argPath,
+                ),
+              ]);
+          if (converted.includes("Number")) possibleNumbers += 1;
+          if (
+            referenced
+              ? types.length === 1 && types[0] === "Number"
+              : converted.length === 1 && converted[0] === "Number"
+          )
+            certainNumbers += 1;
+          if (converted.includes("Error")) {
+            possibleError = true;
+            if (converted.length === 1) definiteError = true;
+          }
+          if (converted.includes("Unknown")) {
+            unknown = true;
+            possibleNumbers += arg._tag === "Range" ? 1 : Number.POSITIVE_INFINITY;
+          }
+        }
+      }
+      return { certainNumbers, possibleNumbers, definiteError, possibleError, unknown };
+    };
+    const inspectLookupSource = (
+      sourceNode: Ast,
+      sourcePath: string,
+      fnName: string,
+    ): Option.Option<
+      | { readonly kind: "expanded"; readonly keys: readonly (readonly string[])[] }
+      | { readonly kind: "dynamic"; readonly types: readonly FormulaType[] }
+    > => {
+      if (sourceNode._tag === "Range") {
+        const cells = rangeKeys(
+          sourceNode.start,
+          sourceNode.end,
+          options.maxRangeCells ?? 10000,
+          options.grid,
+        );
+        if (Option.isNone(cells)) {
+          report(sourceNode, sourcePath, "definite", "Cannot expand range");
+          return Option.none();
+        }
+        return Option.some({ kind: "expanded", keys: cells.value });
+      }
+      const types = infer(sourceNode, sourcePath);
+      const isRefOrIntersect =
+        sourceNode._tag === "Reference" ||
+        (sourceNode._tag === "Binary" && sourceNode.operator === "!");
+      if (types.every((type) => type === "Error")) return Option.none();
+      if (!isRefOrIntersect && !types.includes("Range") && !types.includes("Unknown")) {
+        report(sourceNode, sourcePath, "definite", `${fnName} expects a range or reference`);
+        return Option.none();
+      }
+      return Option.some({ kind: "dynamic", types });
     };
     const infer = (node: Ast, path: string): readonly FormulaType[] => {
       switch (node._tag) {
@@ -296,29 +516,82 @@ export const analyzeFormulaTypes = (
               ),
             );
           }
-          if (
-            ["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "COUNTBLANK"].includes(node.name)
-          ) {
-            if (
-              node.name === "COUNTBLANK" &&
-              (node.args.length !== 1 || !["Reference", "Range"].includes(node.args[0]?._tag ?? ""))
-            ) {
-              report(node, path, "definite", "COUNTBLANK expects one reference");
+          if (datePartFunctions.has(node.name)) {
+            const maxArguments = node.name === "WEEKDAY" ? 2 : 1;
+            if (node.args.length < 1 || node.args.length > maxArguments) {
+              report(
+                node,
+                path,
+                "definite",
+                maxArguments === 1
+                  ? `${node.name} expects 1 argument`
+                  : `${node.name} expects 1 to ${maxArguments} arguments`,
+              );
               return ["Error"];
             }
-            if (node.name === "COUNT" || node.name === "COUNTA" || node.name === "COUNTBLANK") {
-              for (const [index, arg] of node.args.entries()) infer(arg, `${path}.args[${index}]`);
-              return ["Number"];
+            const firstNode = node.args[0]!;
+            const firstPath = `${path}.args[0]`;
+            const firstTypes = infer(firstNode, firstPath);
+            const acceptTime = timePartFunctions.has(node.name);
+            const convertedFirst: FormulaType[] = [];
+            let possibleFirst = false;
+            let definiteFirst = false;
+            for (const type of firstTypes) {
+              if (type === "Number" || type === "Error" || type === "Unknown") {
+                convertedFirst.push(type);
+              } else if (type === "Text") {
+                if (firstNode._tag === "Literal" && firstNode.value._tag === "Text") {
+                  if (
+                    isValidDateText(firstNode.value.value) ||
+                    (acceptTime && isValidTimeText(firstNode.value.value))
+                  )
+                    convertedFirst.push("Number");
+                  else {
+                    convertedFirst.push("Error");
+                    definiteFirst = true;
+                  }
+                } else {
+                  convertedFirst.push("Number", "Error");
+                  possibleFirst = true;
+                }
+              } else {
+                convertedFirst.push("Error");
+                definiteFirst = true;
+              }
             }
-            let certainNumber = false;
-            let possibleNumber = false;
+            if (definiteFirst || possibleFirst)
+              report(
+                firstNode,
+                firstPath,
+                possibleFirst || convertedFirst.includes("Number") ? "possible" : "definite",
+                `Cannot guarantee conversion to ${acceptTime ? "Date or Time" : "Date"}`,
+              );
+            if (!node.args[1]) return unique(convertedFirst);
+            const secondPath = `${path}.args[1]`;
+            const second = conversion(
+              node.args[1],
+              infer(node.args[1], secondPath),
+              "Number",
+              secondPath,
+            );
+            const result: FormulaType[] = [];
+            if (convertedFirst.includes("Error") || second.includes("Error")) result.push("Error");
+            if (convertedFirst.includes("Unknown") || second.includes("Unknown"))
+              result.push("Unknown");
+            if (convertedFirst.includes("Number") && second.includes("Number"))
+              result.push("Number");
+            return unique(result);
+          }
+          if (node.name === "AND" || node.name === "OR") {
+            if (node.args.length === 0) {
+              report(node, path, "definite", `${node.name} expects at least 1 argument`);
+              return ["Error"];
+            }
             let definiteError = false;
             let possibleError = false;
             let unknown = false;
             for (const [index, arg] of node.args.entries()) {
               const argPath = `${path}.args[${index}]`;
-              const referenced = arg._tag === "Reference" || arg._tag === "Range";
-              let candidates: readonly (readonly FormulaType[])[];
               if (arg._tag === "Range") {
                 const cells = rangeKeys(
                   arg.start,
@@ -331,54 +604,510 @@ export const analyzeFormulaTypes = (
                   definiteError = true;
                   continue;
                 }
-                candidates = cells.value.flat().map((key) => {
-                  const declared = Option.fromNullable(inputTypes[key]);
-                  if (Option.isNone(declared)) {
-                    unknown = true;
-                    return ["Unknown"];
-                  }
-                  return typeof declared.value === "string" ? [declared.value] : declared.value;
-                });
-                if (candidates.some((types) => types.includes("Unknown")))
-                  report(arg, argPath, "possible", "Type of some range cells is unknown");
-              } else candidates = [infer(arg, argPath)];
-              for (const types of candidates) {
-                const converted = referenced
-                  ? unique([
-                      ...types.filter(
-                        (type) => type === "Number" || type === "Error" || type === "Unknown",
-                      ),
-                      ...(types.includes("Range")
-                        ? [arg._tag === "Range" ? ("Error" as const) : ("Unknown" as const)]
-                        : []),
-                    ])
-                  : unique([
-                      ...(types.includes("Blank") ? ["Blank" as const] : []),
-                      ...(types.includes("Range") ? ["Unknown" as const] : []),
-                      ...conversion(
-                        arg,
-                        types.filter((type) => type !== "Blank" && type !== "Range"),
-                        "Number",
-                        argPath,
-                      ),
-                    ]);
-                if (converted.includes("Number")) possibleNumber = true;
-                if (converted.length === 1 && converted[0] === "Number") certainNumber = true;
-                if (converted.includes("Error")) {
-                  possibleError = true;
-                  if (converted.length === 1) definiteError = true;
+                const expanded = expandCellTypes(cells.value.flat(), arg, argPath);
+                if (expanded.hasUnknown) unknown = true;
+                for (const cellTypes of expanded.types) {
+                  if (cellTypes.every((type) => type === "Error" || type === "Range"))
+                    definiteError = true;
+                  else if (cellTypes.includes("Error") || cellTypes.includes("Range"))
+                    possibleError = true;
                 }
-                if (converted.includes("Unknown")) {
-                  unknown = true;
-                  possibleNumber = true;
+              } else {
+                const types = infer(arg, argPath);
+                const hasRange = types.includes("Range");
+                if (hasRange) unknown = true;
+                const nonRange = types.filter((type) => type !== "Range");
+                if (nonRange.length > 0) {
+                  const converted = conversion(arg, nonRange, "Boolean", argPath);
+                  if (converted.includes("Error")) {
+                    possibleError = true;
+                    if (!hasRange && converted.length === 1) definiteError = true;
+                  }
+                  if (converted.includes("Unknown")) unknown = true;
                 }
               }
             }
             if (definiteError) return ["Error"];
+            return unique([
+              "Boolean",
+              ...(possibleError ? ["Error" as const] : []),
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (node.name === "NPV") {
+            if (node.args.length < 2) {
+              report(node, path, "definite", "NPV expects at least 2 arguments");
+              return ["Error"];
+            }
+            const ratePath = `${path}.args[0]`;
+            const rate = conversion(
+              node.args[0]!,
+              infer(node.args[0]!, ratePath),
+              "Number",
+              ratePath,
+            );
+            const sequence = analyzeNumberSequence(node.args.slice(1), path, 1);
+            if (sequence.definiteError || (!rate.includes("Number") && !rate.includes("Unknown")))
+              return ["Error"];
             const result: FormulaType[] = [];
-            if (node.name !== "AVERAGE" || possibleNumber) result.push("Number");
-            if (possibleError || (node.name === "AVERAGE" && !certainNumber)) result.push("Error");
-            if (unknown) result.push("Unknown");
+            if (rate.includes("Number")) result.push("Number");
+            if (rate.includes("Error") || sequence.possibleError) result.push("Error");
+            if (rate.includes("Unknown") || sequence.unknown) result.push("Unknown");
+            return unique(result);
+          }
+          if (node.name === "IRR") {
+            if (node.args.length < 1 || node.args.length > 2) {
+              report(node, path, "definite", "IRR expects 1 to 2 arguments");
+              return ["Error"];
+            }
+            const sequence = analyzeNumberSequence([node.args[0]!], path, 0);
+            const guess = node.args[1]
+              ? conversion(
+                  node.args[1],
+                  infer(node.args[1], `${path}.args[1]`),
+                  "Number",
+                  `${path}.args[1]`,
+                )
+              : (["Number"] as const);
+            if (
+              sequence.definiteError ||
+              sequence.possibleNumbers < 2 ||
+              (!guess.includes("Number") && !guess.includes("Unknown"))
+            )
+              return ["Error"];
+            return unique([
+              ...(guess.includes("Number") ? ["Number" as const] : []),
+              "Error",
+              ...(sequence.unknown || guess.includes("Unknown") ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (node.name === "COUNTIF" || node.name === "SUMIF" || node.name === "AVERAGEIF") {
+            const maxArguments = node.name === "COUNTIF" ? 2 : 3;
+            if (node.args.length < 2 || node.args.length > maxArguments) {
+              report(
+                node,
+                path,
+                "definite",
+                maxArguments === 2
+                  ? "COUNTIF expects 2 arguments"
+                  : `${node.name} expects 2 to 3 arguments`,
+              );
+              return ["Error"];
+            }
+            const source = node.args[0]!;
+            const sourceKeys = referenceKeys(source, options.maxRangeCells ?? 10000, options.grid);
+            if (Option.isNone(sourceKeys) || !sourceKeys.value[0]?.length) {
+              report(
+                source,
+                `${path}.args[0]`,
+                "definite",
+                `${node.name} expects a cell reference or range`,
+              );
+              return ["Error"];
+            }
+            const criterionNode = node.args[1]!;
+            const criterionPath = `${path}.args[1]`;
+            const criterionTypes = infer(criterionNode, criterionPath);
+            if (criterionTypes.includes("Range"))
+              report(
+                criterionNode,
+                criterionPath,
+                criterionTypes.length === 1 ? "definite" : "possible",
+                "A range cannot be used as a scalar",
+              );
+            let resultKeys: readonly (readonly string[])[] = sourceKeys.value;
+            if (node.args[2]) {
+              const offset = offsetReferenceKeys(
+                source,
+                node.args[2],
+                options.maxRangeCells ?? 10000,
+                options.grid,
+              );
+              if (Option.isNone(offset)) {
+                report(
+                  node.args[2],
+                  `${path}.args[2]`,
+                  "definite",
+                  `${node.name} expects a cell reference or range`,
+                );
+                return ["Error"];
+              }
+              resultKeys = offset.value;
+            }
+            if (criterionTypes.every((type) => type === "Error" || type === "Range"))
+              return ["Error"];
+            let possibleError =
+              criterionTypes.includes("Error") || criterionTypes.includes("Range");
+            let unknown = criterionTypes.includes("Unknown");
+            if (node.name === "COUNTIF")
+              return unique([
+                "Number",
+                ...(possibleError ? ["Error" as const] : []),
+                ...(unknown ? ["Unknown" as const] : []),
+              ]);
+            const resultNode = node.args[2] ?? source;
+            const resultPath = node.args[2] ? `${path}.args[2]` : `${path}.args[0]`;
+            const expanded = expandCellTypes(resultKeys.flat(), resultNode, resultPath);
+            if (expanded.hasUnknown) unknown = true;
+            let hasPossibleNumber = false;
+            for (const cellTypes of expanded.types) {
+              if (cellTypes.includes("Number") || cellTypes.includes("Unknown"))
+                hasPossibleNumber = true;
+              if (cellTypes.includes("Error") || cellTypes.includes("Range")) possibleError = true;
+            }
+            if (node.name === "AVERAGEIF") {
+              if (!hasPossibleNumber) return ["Error"];
+              return unique(["Number", "Error", ...(unknown ? ["Unknown" as const] : [])]);
+            }
+            return unique([
+              "Number",
+              ...(possibleError ? ["Error" as const] : []),
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (node.name === "MATCH") {
+            if (node.args.length < 2 || node.args.length > 3) {
+              report(node, path, "definite", "MATCH expects 2 to 3 arguments");
+              return ["Error"];
+            }
+            const lookupNode = node.args[0]!;
+            const lookupPath = `${path}.args[0]`;
+            const lookupTypes = infer(lookupNode, lookupPath);
+            if (lookupTypes.includes("Range"))
+              report(
+                lookupNode,
+                lookupPath,
+                lookupTypes.length === 1 ? "definite" : "possible",
+                "A range cannot be used as a scalar",
+              );
+            const source = inspectLookupSource(node.args[1]!, `${path}.args[1]`, "MATCH");
+            if (
+              Option.isSome(source) &&
+              source.value.kind === "expanded" &&
+              source.value.keys.length > 1 &&
+              (source.value.keys[0]?.length ?? 0) > 1
+            ) {
+              report(
+                node.args[1]!,
+                `${path}.args[1]`,
+                "definite",
+                "MATCH expects a single row or column",
+              );
+              return ["Error"];
+            }
+            const mode = node.args[2]
+              ? conversion(
+                  node.args[2],
+                  infer(node.args[2], `${path}.args[2]`),
+                  "Number",
+                  `${path}.args[2]`,
+                )
+              : (["Number"] as const);
+            if (
+              Option.isNone(source) ||
+              lookupTypes.every((type) => type === "Error" || type === "Range") ||
+              (!mode.includes("Number") && !mode.includes("Unknown"))
+            )
+              return ["Error"];
+            const unknown =
+              lookupTypes.includes("Unknown") ||
+              mode.includes("Unknown") ||
+              (source.value.kind === "dynamic" && source.value.types.includes("Unknown"));
+            return unique([
+              ...(mode.includes("Number") ? ["Number" as const] : []),
+              "Error",
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (node.name === "HLOOKUP" || node.name === "VLOOKUP") {
+            if (node.args.length < 3 || node.args.length > 4) {
+              report(node, path, "definite", `${node.name} expects 3 to 4 arguments`);
+              return ["Error"];
+            }
+            const lookupNode = node.args[0]!;
+            const lookupPath = `${path}.args[0]`;
+            const lookupTypes = infer(lookupNode, lookupPath);
+            if (lookupTypes.includes("Range"))
+              report(
+                lookupNode,
+                lookupPath,
+                lookupTypes.length === 1 ? "definite" : "possible",
+                "A range cannot be used as a scalar",
+              );
+            const source = inspectLookupSource(node.args[1]!, `${path}.args[1]`, node.name);
+            const indexNode = node.args[2]!;
+            const indexPath = `${path}.args[2]`;
+            const indexTypes = conversion(
+              indexNode,
+              infer(indexNode, indexPath),
+              "Number",
+              indexPath,
+            );
+            const approximateTypes = node.args[3]
+              ? conversion(
+                  node.args[3],
+                  infer(node.args[3], `${path}.args[3]`),
+                  "Boolean",
+                  `${path}.args[3]`,
+                )
+              : (["Boolean"] as const);
+            if (
+              Option.isNone(source) ||
+              lookupTypes.every((type) => type === "Error" || type === "Range") ||
+              (!indexTypes.includes("Number") && !indexTypes.includes("Unknown")) ||
+              (!approximateTypes.includes("Boolean") && !approximateTypes.includes("Unknown"))
+            )
+              return ["Error"];
+            let cellTypes: readonly FormulaType[];
+            if (source.value.kind === "expanded") {
+              const limit =
+                node.name === "HLOOKUP"
+                  ? source.value.keys.length
+                  : (source.value.keys[0]?.length ?? 0);
+              const knownOrdinal = knownInteger(indexNode);
+              let targetKeys: readonly string[];
+              if (Option.isSome(knownOrdinal)) {
+                if (knownOrdinal.value < 1 || knownOrdinal.value > limit) {
+                  report(indexNode, indexPath, "definite", `${node.name} index is out of range`);
+                  return ["Error"];
+                }
+                targetKeys =
+                  node.name === "HLOOKUP"
+                    ? source.value.keys[knownOrdinal.value - 1]!
+                    : source.value.keys.map((row) => row[knownOrdinal.value - 1]!);
+              } else targetKeys = source.value.keys.flat();
+              cellTypes = unique(
+                expandCellTypes(targetKeys, node.args[1]!, `${path}.args[1]`).types.flat(),
+              );
+            } else {
+              cellTypes =
+                source.value.types.includes("Range") || source.value.types.includes("Unknown")
+                  ? ["Unknown"]
+                  : source.value.types.filter((type) => type !== "Error");
+            }
+            const unknown =
+              lookupTypes.includes("Unknown") ||
+              indexTypes.includes("Unknown") ||
+              approximateTypes.includes("Unknown");
+            return unique(["Error", ...cellTypes, ...(unknown ? ["Unknown" as const] : [])]);
+          }
+          if (node.name === "INDEX") {
+            if (node.args.length < 1 || node.args.length > 4) {
+              report(node, path, "definite", "INDEX expects 1 to 4 arguments");
+              return ["Error"];
+            }
+            const source = inspectLookupSource(node.args[0]!, `${path}.args[0]`, "INDEX");
+            const rowTypes = node.args[1]
+              ? conversion(
+                  node.args[1],
+                  infer(node.args[1], `${path}.args[1]`),
+                  "Number",
+                  `${path}.args[1]`,
+                )
+              : (["Number"] as const);
+            const colTypes = node.args[2]
+              ? conversion(
+                  node.args[2],
+                  infer(node.args[2], `${path}.args[2]`),
+                  "Number",
+                  `${path}.args[2]`,
+                )
+              : (["Number"] as const);
+            const areaTypes = node.args[3]
+              ? conversion(
+                  node.args[3],
+                  infer(node.args[3], `${path}.args[3]`),
+                  "Number",
+                  `${path}.args[3]`,
+                )
+              : (["Number"] as const);
+            if (
+              Option.isNone(source) ||
+              (!rowTypes.includes("Number") && !rowTypes.includes("Unknown")) ||
+              (!colTypes.includes("Number") && !colTypes.includes("Unknown")) ||
+              (!areaTypes.includes("Number") && !areaTypes.includes("Unknown"))
+            )
+              return ["Error"];
+            const knownRow = node.args[1] ? knownInteger(node.args[1]) : Option.some(0);
+            const knownCol = node.args[2] ? knownInteger(node.args[2]) : Option.some(0);
+            const knownArea = node.args[3] ? knownInteger(node.args[3]) : Option.some(1);
+            if (
+              (Option.isSome(knownArea) && knownArea.value !== 1) ||
+              (Option.isSome(knownRow) && knownRow.value < 0) ||
+              (Option.isSome(knownCol) && knownCol.value < 0)
+            ) {
+              report(node, path, "definite", "INDEX position is out of range");
+              return ["Error"];
+            }
+            const unknown =
+              rowTypes.includes("Unknown") ||
+              colTypes.includes("Unknown") ||
+              areaTypes.includes("Unknown");
+            if (source.value.kind === "expanded") {
+              const rowCount = source.value.keys.length;
+              const colCount = source.value.keys[0]?.length ?? 0;
+              if (
+                (Option.isSome(knownRow) && knownRow.value > rowCount) ||
+                (Option.isSome(knownCol) && knownCol.value > colCount)
+              ) {
+                report(node, path, "definite", "INDEX position is out of range");
+                return ["Error"];
+              }
+              if (Option.isSome(knownRow) && Option.isSome(knownCol) && Option.isSome(knownArea)) {
+                if (knownRow.value === 0 || knownCol.value === 0) return ["Range"];
+                return referenceTypes(
+                  source.value.keys[knownRow.value - 1]![knownCol.value - 1]!,
+                  node.args[0]!,
+                  `${path}.args[0]`,
+                );
+              }
+              const expanded = expandCellTypes(
+                source.value.keys.flat(),
+                node.args[0]!,
+                `${path}.args[0]`,
+              );
+              const canBeRange =
+                !Option.isSome(knownRow) ||
+                knownRow.value === 0 ||
+                !Option.isSome(knownCol) ||
+                knownCol.value === 0;
+              return unique([
+                "Error",
+                ...(canBeRange ? ["Range" as const] : []),
+                ...expanded.types.flat(),
+                ...(unknown ? ["Unknown" as const] : []),
+              ]);
+            }
+            const sourceUnknown = source.value.types.includes("Unknown");
+            if (
+              Option.isSome(knownRow) &&
+              Option.isSome(knownCol) &&
+              (knownRow.value === 0 || knownCol.value === 0)
+            )
+              return unique([
+                "Range",
+                "Error",
+                ...(unknown || sourceUnknown ? ["Unknown" as const] : []),
+              ]);
+            const cellTypes =
+              source.value.types.includes("Range") || sourceUnknown
+                ? (["Unknown"] as const)
+                : source.value.types.filter((type) => type !== "Error");
+            return unique([
+              "Error",
+              "Range",
+              ...cellTypes,
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (databaseFunctions.has(node.name)) {
+            if (node.args.length !== 3) {
+              report(node, path, "definite", `${node.name} expects 3 arguments`);
+              return ["Error"];
+            }
+            let definiteError = false;
+            let unknown = false;
+            let expandedDatabase: Option.Option<readonly (readonly string[])[]> = Option.none();
+            const checkRangeArg = (
+              arg: Ast,
+              argPath: string,
+              minRows: number,
+            ): Option.Option<readonly (readonly string[])[]> => {
+              if (arg._tag === "Range") {
+                const cells = rangeKeys(
+                  arg.start,
+                  arg.end,
+                  options.maxRangeCells ?? 10000,
+                  options.grid,
+                );
+                if (Option.isNone(cells)) {
+                  report(arg, argPath, "definite", "Cannot expand range");
+                  definiteError = true;
+                  return Option.none();
+                }
+                if (cells.value.length < minRows) {
+                  report(
+                    arg,
+                    argPath,
+                    "definite",
+                    `${node.name} criteria range must have at least ${minRows} rows`,
+                  );
+                  definiteError = true;
+                  return Option.none();
+                }
+                return cells;
+              }
+              const types = infer(arg, argPath);
+              if (types.includes("Unknown")) unknown = true;
+              if (!types.includes("Range") && !types.includes("Unknown")) {
+                report(arg, argPath, "definite", `${node.name} expects a range`);
+                definiteError = true;
+              }
+              return Option.none();
+            };
+            expandedDatabase = checkRangeArg(node.args[0]!, `${path}.args[0]`, 1);
+            const fieldNode = node.args[1]!;
+            const fieldPath = `${path}.args[1]`;
+            const fieldTypes = infer(fieldNode, fieldPath);
+            const fieldIsOptional = node.name === "DCOUNT" || node.name === "DCOUNTA";
+            const isValidField = (type: FormulaType) =>
+              type === "Number" || type === "Text" || (fieldIsOptional && type === "Blank");
+            if (
+              fieldTypes.some(
+                (type) => !isValidField(type) && type !== "Error" && type !== "Unknown",
+              )
+            ) {
+              const hasValid = fieldTypes.some((type) => isValidField(type) || type === "Unknown");
+              report(
+                fieldNode,
+                fieldPath,
+                hasValid ? "possible" : "definite",
+                "Invalid database field specification",
+              );
+              if (!hasValid) definiteError = true;
+            }
+            if (fieldTypes.every((type) => type === "Error")) definiteError = true;
+            if (fieldTypes.includes("Unknown")) unknown = true;
+            checkRangeArg(node.args[2]!, `${path}.args[2]`, 2);
+            if (definiteError) return ["Error"];
+            if (node.name === "DGET") {
+              if (Option.isSome(expandedDatabase)) {
+                const dataKeys = expandedDatabase.value.slice(1).flat();
+                if (dataKeys.length === 0) return ["Error"];
+                const expanded = expandCellTypes(dataKeys, node.args[0]!, `${path}.args[0]`);
+                return unique([
+                  "Error",
+                  ...expanded.types.flat(),
+                  ...(unknown ? ["Unknown" as const] : []),
+                ]);
+              }
+              return ["Error", "Unknown"];
+            }
+            return unique(["Number", "Error", ...(unknown ? ["Unknown" as const] : [])]);
+          }
+          if (
+            ["COUNT", "COUNTA", "COUNTBLANK"].includes(node.name) ||
+            node.name in numberSequenceMinCount
+          ) {
+            if (
+              node.name === "COUNTBLANK" &&
+              (node.args.length !== 1 || !["Reference", "Range"].includes(node.args[0]?._tag ?? ""))
+            ) {
+              report(node, path, "definite", "COUNTBLANK expects one reference");
+              return ["Error"];
+            }
+            if (node.name === "COUNT" || node.name === "COUNTA" || node.name === "COUNTBLANK") {
+              for (const [index, arg] of node.args.entries()) infer(arg, `${path}.args[${index}]`);
+              return ["Number"];
+            }
+            const minNumbers = numberSequenceMinCount[node.name]!;
+            const sequence = analyzeNumberSequence(node.args, path, 0);
+            if (sequence.definiteError) return ["Error"];
+            const result: FormulaType[] = [];
+            if (minNumbers === 0 || sequence.possibleNumbers >= minNumbers) result.push("Number");
+            if (sequence.possibleError || (minNumbers > 0 && sequence.certainNumbers < minNumbers))
+              result.push("Error");
+            if (sequence.unknown) result.push("Unknown");
             return unique(result);
           }
           if (node.name === "TRUE" || node.name === "FALSE")
