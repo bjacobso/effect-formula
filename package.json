@@ -53,9 +53,13 @@
     "lint": "oxlint --deny-warnings src test scripts",
     "bench": "pnpm build && node scripts/benchmark.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm lint && pnpm format:check && pnpm build",
+    "changeset": "changeset",
+    "version-packages": "changeset version",
+    "release": "pnpm check && changeset publish",
     "prepublishOnly": "pnpm check"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.1.0",
     "@types/node": "22.15.30",
     "effect": "3.22.2",
     "oxfmt": "0.73.0",
