@@ -1,4 +1,5 @@
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer, Option, Ref } from "effect";
+import { addressKey, columnLetters, parseAddress } from "./Address.js";
 import {
   EvaluationFailure,
   emptyFunctions,
@@ -148,7 +149,351 @@ export const createForm = (
     } satisfies FormulaHost;
   });
 
+export type SheetEntries = Readonly<Record<string, Entry>>;
+export type WorkbookEntries = Readonly<Record<string, SheetEntries>>;
+export type WorkbookInit = readonly string[] | WorkbookEntries;
+export interface WorkbookRevision {
+  readonly revision: number;
+  readonly changed: ReadonlyMap<string, ReadonlyMap<string, Value>>;
+}
+export interface WorkbookHost {
+  readonly set: (
+    sheet: string,
+    address: string,
+    entry: Entry,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly setMany: (
+    entries: WorkbookEntries,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly get: (
+    sheet: string,
+    address: string,
+  ) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
+  readonly snapshot: {
+    (): Effect.Effect<ReadonlyMap<string, ReadonlyMap<string, Value>>>;
+    (sheet: string): Effect.Effect<ReadonlyMap<string, Value>, EvaluationFailure>;
+  };
+  readonly addSheet: (
+    name: string,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly removeSheet: (
+    name: string,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly sheets: () => Effect.Effect<readonly string[]>;
+}
+interface WorkbookState {
+  readonly order: readonly string[];
+  readonly names: ReadonlySet<string>;
+  readonly cells: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly formulas: ReadonlyMap<string, string | Ast>;
+}
+
+function validateSheetName(name: string): Effect.Effect<string, EvaluationFailure> {
+  if (!name) return Effect.fail(new EvaluationFailure({ message: `Invalid sheet name: ${name}` }));
+  try {
+    const key = addressKey("cell", "A1", Option.some(name));
+    if (Option.isNone(parseAddress(key)))
+      return Effect.fail(new EvaluationFailure({ message: `Invalid sheet name: ${name}` }));
+  } catch {
+    return Effect.fail(new EvaluationFailure({ message: `Invalid sheet name: ${name}` }));
+  }
+  return Effect.succeed(name);
+}
+function validateSheetCell(
+  sheet: string,
+  address: string,
+): Effect.Effect<string, EvaluationFailure> {
+  const upper = address.toUpperCase();
+  if (!/^[A-Z]+[1-9][0-9]*$/.test(upper))
+    return Effect.fail(new EvaluationFailure({ message: `Invalid cell name: ${address}` }));
+  const key = addressKey("cell", upper, Option.some(sheet));
+  return Option.isSome(parseAddress(key))
+    ? Effect.succeed(key)
+    : Effect.fail(new EvaluationFailure({ message: `Invalid cell name: ${address}` }));
+}
+function toWorkbookChanged(
+  changed: ReadonlyMap<string, Value>,
+  allowedSheets?: ReadonlySet<string>,
+): ReadonlyMap<string, ReadonlyMap<string, Value>> {
+  const bySheet = new Map<string, Map<string, Value>>();
+  for (const [key, value] of changed) {
+    const parsed = parseAddress(key);
+    if (Option.isNone(parsed) || parsed.value.kind !== "cell" || Option.isNone(parsed.value.sheet))
+      continue;
+    const sheet = parsed.value.sheet.value;
+    if (allowedSheets && !allowedSheets.has(sheet)) continue;
+    const address = `${columnLetters(parsed.value.column)}${parsed.value.row}`;
+    let sheetMap = bySheet.get(sheet);
+    if (!sheetMap) {
+      sheetMap = new Map<string, Value>();
+      bySheet.set(sheet, sheetMap);
+    }
+    sheetMap.set(address, value);
+  }
+  return bySheet;
+}
+
+/** Multi-sheet workbook host. Unset cells on existing sheets are Blank; unknown sheets return #REF!. */
+export const createWorkbook = (
+  initial?: WorkbookInit,
+  options: SessionOptions = {},
+): Effect.Effect<
+  WorkbookHost,
+  EvaluationFailure | ParseError | ResolutionFailure,
+  FunctionRegistry
+> =>
+  Effect.gen(function* () {
+    const initialNames: string[] = [];
+    const seen = new Set<string>();
+    const initialCells = new Map<string, ReadonlySet<string>>();
+    const initialItems: Array<readonly [string, string, Entry]> = [];
+    if (Array.isArray(initial)) {
+      const sheetNames: readonly string[] = initial;
+      for (const name of sheetNames) {
+        yield* validateSheetName(name);
+        if (seen.has(name))
+          return yield* Effect.fail(
+            new EvaluationFailure({ message: `Duplicate sheet name: ${name}` }),
+          );
+        seen.add(name);
+        initialNames.push(name);
+        initialCells.set(name, new Set());
+      }
+    } else if (initial) {
+      const workbookEntries = initial as WorkbookEntries;
+      for (const [name, entries] of Object.entries(workbookEntries)) {
+        yield* validateSheetName(name);
+        seen.add(name);
+        initialNames.push(name);
+        initialCells.set(name, new Set());
+        for (const [address, entry] of Object.entries(entries))
+          initialItems.push([name, address, entry]);
+      }
+    }
+    const state = yield* Ref.make<WorkbookState>({
+      order: initialNames,
+      names: seen,
+      cells: initialCells,
+      formulas: new Map(),
+    });
+    const semaphore = yield* Effect.makeSemaphore(1);
+    const functions = yield* FunctionRegistry;
+    const resolver = Layer.succeed(ReferenceResolver, {
+      get: (key: string) =>
+        Effect.map(Ref.get(state), (current) => {
+          if (key.startsWith("name:")) return error("#NAME?");
+          const parsed = parseAddress(key);
+          if (
+            Option.isSome(parsed) &&
+            parsed.value.kind === "cell" &&
+            Option.isSome(parsed.value.sheet) &&
+            current.names.has(parsed.value.sheet.value)
+          )
+            return blank;
+          return error("#REF!");
+        }),
+    });
+    const registry = Layer.succeed(FunctionRegistry, functions);
+    const session = yield* createSession(options).pipe(
+      Effect.provide(Layer.merge(resolver, registry)),
+    );
+    const applyBatch = (
+      items: readonly (readonly [string, string, Entry])[],
+      referencedSheets: readonly string[] = [],
+    ) =>
+      semaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(state);
+          for (const sheet of referencedSheets)
+            if (!current.names.has(sheet))
+              return yield* Effect.fail(
+                new EvaluationFailure({ message: `Unknown sheet: ${sheet}` }),
+              );
+          const updates: Update[] = [];
+          const nextCells = new Map<string, Set<string>>();
+          for (const [sheet, keys] of current.cells) nextCells.set(sheet, new Set(keys));
+          const nextFormulas = new Map(current.formulas);
+          for (const [sheet, address, entry] of items) {
+            if (!current.names.has(sheet))
+              return yield* Effect.fail(
+                new EvaluationFailure({ message: `Unknown sheet: ${sheet}` }),
+              );
+            const key = yield* validateSheetCell(sheet, address);
+            const tracked = nextCells.get(sheet)!;
+            if (entry === null) {
+              updates.push({ _tag: "Remove", key });
+              tracked.delete(key);
+              nextFormulas.delete(key);
+            } else if ("formula" in entry) {
+              updates.push({ _tag: "Formula", key, formula: entry.formula });
+              tracked.add(key);
+              nextFormulas.set(key, entry.formula);
+            } else {
+              updates.push({ _tag: "Input", key, value: entry });
+              tracked.add(key);
+              nextFormulas.delete(key);
+            }
+          }
+          const result: Revision = yield* session.update(updates);
+          yield* Ref.set(state, { ...current, cells: nextCells, formulas: nextFormulas });
+          return {
+            revision: result.revision,
+            changed: toWorkbookChanged(result.changed, current.names),
+          };
+        }),
+      );
+    if (initialItems.length > 0) yield* applyBatch(initialItems);
+    function snapshot(): Effect.Effect<ReadonlyMap<string, ReadonlyMap<string, Value>>>;
+    function snapshot(sheet: string): Effect.Effect<ReadonlyMap<string, Value>, EvaluationFailure>;
+    function snapshot(
+      sheet?: string,
+    ): Effect.Effect<
+      ReadonlyMap<string, ReadonlyMap<string, Value>> | ReadonlyMap<string, Value>,
+      EvaluationFailure
+    > {
+      return semaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(state);
+          if (sheet !== undefined) {
+            if (!current.names.has(sheet))
+              return yield* Effect.fail(
+                new EvaluationFailure({ message: `Unknown sheet: ${sheet}` }),
+              );
+            const values = yield* session.snapshot();
+            const result = new Map<string, Value>();
+            for (const [key, value] of values) {
+              const parsed = parseAddress(key);
+              if (
+                Option.isSome(parsed) &&
+                parsed.value.kind === "cell" &&
+                Option.isSome(parsed.value.sheet) &&
+                parsed.value.sheet.value === sheet
+              )
+                result.set(`${columnLetters(parsed.value.column)}${parsed.value.row}`, value);
+            }
+            return result;
+          }
+          const values = yield* session.snapshot();
+          const bySheet = new Map<string, Map<string, Value>>();
+          for (const name of current.order) bySheet.set(name, new Map());
+          for (const [key, value] of values) {
+            const parsed = parseAddress(key);
+            if (
+              Option.isSome(parsed) &&
+              parsed.value.kind === "cell" &&
+              Option.isSome(parsed.value.sheet)
+            ) {
+              const sheetMap = bySheet.get(parsed.value.sheet.value);
+              if (sheetMap)
+                sheetMap.set(`${columnLetters(parsed.value.column)}${parsed.value.row}`, value);
+            }
+          }
+          return bySheet;
+        }),
+      );
+    }
+    return {
+      set: (sheet, address, entry) => applyBatch([[sheet, address, entry]]),
+      setMany: (entries) => {
+        const sheetsToCheck = Object.keys(entries);
+        const items: Array<readonly [string, string, Entry]> = [];
+        for (const [sheet, sheetEntries] of Object.entries(entries))
+          for (const [address, entry] of Object.entries(sheetEntries))
+            items.push([sheet, address, entry]);
+        return applyBatch(items, sheetsToCheck);
+      },
+      get: (sheet, address) =>
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(state);
+            if (!current.names.has(sheet))
+              return yield* Effect.fail(
+                new EvaluationFailure({ message: `Unknown sheet: ${sheet}` }),
+              );
+            const key = yield* validateSheetCell(sheet, address);
+            return yield* session.get(key);
+          }),
+        ),
+      snapshot,
+      addSheet: (name) =>
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            yield* validateSheetName(name);
+            const current = yield* Ref.get(state);
+            if (current.names.has(name))
+              return yield* Effect.fail(
+                new EvaluationFailure({ message: `Duplicate sheet name: ${name}` }),
+              );
+            const nextNames = new Set(current.names);
+            nextNames.add(name);
+            const nextCells = new Map(current.cells);
+            nextCells.set(name, new Set());
+            const nextState: WorkbookState = {
+              order: [...current.order, name],
+              names: nextNames,
+              cells: nextCells,
+              formulas: current.formulas,
+            };
+            yield* Ref.set(state, nextState);
+            const updates: Update[] = [...current.formulas].map(([key, formula]) => ({
+              _tag: "Formula",
+              key,
+              formula,
+            }));
+            const result = yield* session
+              .update(updates)
+              .pipe(Effect.onError(() => Ref.set(state, current)));
+            return {
+              revision: result.revision,
+              changed: toWorkbookChanged(result.changed, nextNames),
+            };
+          }),
+        ),
+      removeSheet: (name) =>
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(state);
+            if (!current.names.has(name))
+              return yield* Effect.fail(
+                new EvaluationFailure({ message: `Unknown sheet: ${name}` }),
+              );
+            const nextOrder = current.order.filter((sheet) => sheet !== name);
+            const nextNames = new Set(nextOrder);
+            const removedKeys = current.cells.get(name) ?? new Set<string>();
+            const nextCells = new Map(current.cells);
+            nextCells.delete(name);
+            const nextFormulas = new Map<string, string | Ast>();
+            for (const [key, formula] of current.formulas)
+              if (!removedKeys.has(key)) nextFormulas.set(key, formula);
+            const nextState: WorkbookState = {
+              order: nextOrder,
+              names: nextNames,
+              cells: nextCells,
+              formulas: nextFormulas,
+            };
+            yield* Ref.set(state, nextState);
+            const updates: Update[] = [
+              ...[...removedKeys].map((key): Update => ({ _tag: "Remove", key })),
+              ...[...nextFormulas].map(
+                ([key, formula]): Update => ({ _tag: "Formula", key, formula }),
+              ),
+            ];
+            const result = yield* session
+              .update(updates)
+              .pipe(Effect.onError(() => Ref.set(state, current)));
+            return {
+              revision: result.revision,
+              changed: toWorkbookChanged(result.changed, nextNames),
+            };
+          }),
+        ),
+      sheets: () => semaphore.withPermits(1)(Effect.map(Ref.get(state), (s) => [...s.order])),
+    } satisfies WorkbookHost;
+  });
+
 export const spreadsheet = (options: SessionOptions = {}) =>
   createSpreadsheet(options).pipe(Effect.provide(emptyFunctions));
 export const form = (fields: readonly string[], options: SessionOptions = {}) =>
   createForm(fields, options).pipe(Effect.provide(emptyFunctions));
+export const workbook = (initial?: WorkbookInit, options: SessionOptions = {}) =>
+  createWorkbook(initial, options).pipe(Effect.provide(emptyFunctions));
