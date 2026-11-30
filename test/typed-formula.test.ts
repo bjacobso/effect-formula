@@ -416,11 +416,11 @@ describe("typed formula", () => {
 
     // Unimplemented math built-ins must stay partial coverage (and return #NAME? at runtime)
     for (const source of [
-      "=ROUNDUP([x];0)",
-      "=ROUNDDOWN([x];0)",
-      "=FLOOR([x];1)",
-      "=CEILING([x];1)",
-      "=SIGN([x])",
+      "=BESSELJ([x];1)",
+      "=BESSELI([x];1)",
+      "=ERF([x])",
+      "=GAMMA([x])",
+      "=SERIESSUM([x];1;1;1)",
     ]) {
       const checked = grid.check(grid.parse(source), Schema.Number);
       expect(checked.passed, source).toBe(false);
@@ -490,10 +490,10 @@ describe("typed formula", () => {
     );
     expect(f.check(f.parse("=MID([label];1)"), Schema.String).diagnostics[0]?.code).toBe("Arity");
 
-    for (const source of ['=CONCATENATE([label];"!")', '=SEARCH("world";[label])']) {
+    for (const source of ["=BAHTTEXT([label])", '=FINDB("world";[label])']) {
       const checked = f.check(
         f.parse(source),
-        source.startsWith("=SEARCH") ? Schema.Number : Schema.String,
+        source.startsWith("=FINDB") ? Schema.Number : Schema.String,
       );
       expect(checked.passed, source).toBe(false);
       expect(checked.coverage, source).toBe("partial");
@@ -783,7 +783,7 @@ describe("typed formula", () => {
     // Reject unimplemented built-in and incompatible INDEX column in typed session
     const unimplemented = await Effect.runPromise(
       session
-        .update([{ _tag: "Formula", key: "field:total", formula: "=ROUNDUP(B1;0)" }])
+        .update([{ _tag: "Formula", key: "field:total", formula: "=BESSELJ(B1;0)" }])
         .pipe(Effect.flip),
     );
     expect(unimplemented).toMatchObject({

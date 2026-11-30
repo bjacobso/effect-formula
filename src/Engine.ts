@@ -9,6 +9,16 @@ import {
 } from "./Address.js";
 import { type CriterionMode, type CriterionOptions, matchesCriterion } from "./Criterion.js";
 import type { FunctionSignature } from "./FunctionSignature.js";
+import { evaluateMediumDate } from "./MediumDate.js";
+import {
+  evaluateMediumLookup,
+  matchesSwitchValue,
+  parseIndirectReference,
+  resolveXlookup,
+} from "./MediumLookup.js";
+import { evaluateMediumMath } from "./MediumMath.js";
+import { evaluateMediumStats } from "./MediumStats.js";
+import { evaluateMediumText } from "./MediumText.js";
 import { numberSequence } from "./NumberSequence.js";
 import type { Ast } from "./Parser.js";
 import { smallDatabase } from "./SmallDatabase.js";
@@ -782,6 +792,222 @@ export function evaluateWithServices<E, R, ER, RR>(
               const value = yield* visit(node.args[0]!);
               return isError(value) ? yield* visit(node.args[1]!) : value;
             }
+            if (name === "IFNA") {
+              if (node.args.length !== 2) return error("#VALUE!");
+              const value = yield* visit(node.args[0]!);
+              return isError(value) && value.code === "#N/A" ? yield* visit(node.args[1]!) : value;
+            }
+            if (name === "IFS") {
+              if (node.args.length < 2 || node.args.length % 2 !== 0) return error("#VALUE!");
+              for (let i = 0; i < node.args.length; i += 2) {
+                const condition = toBoolean(scalar(yield* visit(node.args[i]!)));
+                if (isError(condition)) return condition;
+                if (condition.value) {
+                  const branch = node.args[i + 1]!;
+                  return branch._tag === "Missing" ? number(0) : yield* visit(branch);
+                }
+              }
+              return error("#N/A");
+            }
+            if (name === "SWITCH") {
+              if (node.args.length < 3) return error("#VALUE!");
+              const expr = scalar(yield* visit(node.args[0]!));
+              if (isError(expr)) return expr;
+              const pairEnd = node.args.length - ((node.args.length - 1) % 2);
+              for (let i = 1; i < pairEnd; i += 2) {
+                const candidate = scalar(yield* visit(node.args[i]!));
+                if (isError(candidate)) return candidate;
+                if (matchesSwitchValue(expr, candidate)) {
+                  const branch = node.args[i + 1]!;
+                  return branch._tag === "Missing" ? number(0) : yield* visit(branch);
+                }
+              }
+              if (pairEnd < node.args.length) {
+                const fallback = node.args[pairEnd]!;
+                return fallback._tag === "Missing" ? number(0) : yield* visit(fallback);
+              }
+              return error("#N/A");
+            }
+            if (name === "XOR") {
+              if (!node.args.length) return error("#VALUE!");
+              let trueCount = 0;
+              let seen = false;
+              for (const arg of node.args) {
+                const evaluated = yield* visit(arg);
+                for (const entry of entries(evaluated)) {
+                  if (
+                    evaluated._tag === "Range" &&
+                    entry._tag !== "Number" &&
+                    entry._tag !== "Boolean" &&
+                    !isError(entry)
+                  )
+                    continue;
+                  const value = toBoolean(entry);
+                  if (isError(value)) return value;
+                  seen = true;
+                  if (value.value) trueCount++;
+                }
+              }
+              return seen ? bool(trueCount % 2 === 1) : error("#VALUE!");
+            }
+            if (name === "XLOOKUP") {
+              if (node.args.length < 3 || node.args.length > 6) return error("#VALUE!");
+              const lookupVal = yield* visit(node.args[0]!);
+              const lookupArr = yield* visit(node.args[1]!);
+              const returnArr = yield* visit(node.args[2]!);
+              const matchMode =
+                node.args[4] && node.args[4]._tag !== "Missing"
+                  ? yield* visit(node.args[4])
+                  : undefined;
+              const searchMode =
+                node.args[5] && node.args[5]._tag !== "Missing"
+                  ? yield* visit(node.args[5])
+                  : undefined;
+              const resolved = resolveXlookup(
+                lookupVal,
+                lookupArr,
+                returnArr,
+                matchMode,
+                searchMode,
+              );
+              if (resolved._tag === "Value") return resolved.value;
+              if (node.args[3] && node.args[3]._tag !== "Missing") {
+                return yield* visit(node.args[3]);
+              }
+              return error("#N/A");
+            }
+            if (name === "ROW" || name === "COLUMN") {
+              if (node.args.length !== 1) return error("#VALUE!");
+              const target = node.args[0]!;
+              if (target._tag === "Reference") {
+                const addr = parseAddress(target.key);
+                if (Option.isNone(addr)) return error("#VALUE!");
+                if (name === "ROW")
+                  return number(addr.value.kind === "column" ? 1 : addr.value.row);
+                return number(addr.value.kind === "row" ? 1 : addr.value.column);
+              }
+              if (target._tag === "Range") {
+                const start = parseAddress(target.start);
+                const end = parseAddress(target.end);
+                if (Option.isNone(start) || Option.isNone(end)) return error("#REF!");
+                if (name === "ROW")
+                  return number(
+                    start.value.kind === "column" ? 1 : Math.min(start.value.row, end.value.row),
+                  );
+                return number(
+                  start.value.kind === "row" ? 1 : Math.min(start.value.column, end.value.column),
+                );
+              }
+              if (target._tag === "Binary" && target.operator === "!") {
+                const intersected = resolveReferenceKeys(
+                  target,
+                  options.maxRangeCells ?? 10000,
+                  options.grid,
+                  options.sheetOrder,
+                );
+                if (Either.isLeft(intersected)) return error(intersected.left);
+                const topLeft = intersected.right[0]?.[0];
+                if (!topLeft) return error("#REF!");
+                const addr = parseAddress(topLeft);
+                if (Option.isNone(addr)) return error("#REF!");
+                return number(name === "ROW" ? addr.value.row : addr.value.column);
+              }
+              return error("#VALUE!");
+            }
+            if (name === "INDIRECT") {
+              if (node.args.length < 1 || node.args.length > 2) return error("#VALUE!");
+              const refText = toText(scalar(yield* visit(node.args[0]!)));
+              if (isError(refText)) return refText;
+              let a1 = true;
+              if (node.args[1] && node.args[1]._tag !== "Missing") {
+                const a1Arg = toBoolean(scalar(yield* visit(node.args[1])));
+                if (isError(a1Arg)) return a1Arg;
+                a1 = a1Arg.value;
+              }
+              const parsed = parseIndirectReference(refText.value, a1);
+              if (Option.isNone(parsed)) return error("#REF!");
+              if (parsed.value.kind === "cell") return yield* resolver.get(parsed.value.key);
+              if (parsed.value.kind === "name") {
+                const resolved = yield* resolver.get(parsed.value.key);
+                return isError(resolved) && resolved.code === "#NAME?" ? error("#REF!") : resolved;
+              }
+              const keys = rangeKeys(
+                parsed.value.start,
+                parsed.value.end,
+                options.maxRangeCells ?? 10000,
+                options.grid,
+                options.sheetOrder,
+              );
+              if (Option.isNone(keys)) return error("#REF!");
+              const rows: Scalar[][] = [];
+              for (const row of keys.value) {
+                const values: Scalar[] = [];
+                for (const key of row) values.push(scalar(yield* resolver.get(key)));
+                rows.push(values);
+              }
+              return range(rows);
+            }
+            if (name === "OFFSET") {
+              if (node.args.length < 3 || node.args.length > 5) return error("#VALUE!");
+              const baseKeys = resolveReferenceKeys(
+                node.args[0]!,
+                options.maxRangeCells ?? 10000,
+                options.grid,
+                options.sheetOrder,
+              );
+              if (Either.isLeft(baseKeys)) return error(baseKeys.left);
+              const topLeftKey = baseKeys.right[0]?.[0];
+              if (!topLeftKey) return error("#REF!");
+              const topLeft = parseAddress(topLeftKey);
+              if (Option.isNone(topLeft) || topLeft.value.kind !== "cell") return error("#REF!");
+              const rowOffsetArg = toNumber(scalar(yield* visit(node.args[1]!)));
+              const colOffsetArg = toNumber(scalar(yield* visit(node.args[2]!)));
+              if (isError(rowOffsetArg)) return rowOffsetArg;
+              if (isError(colOffsetArg)) return colOffsetArg;
+              let height = baseKeys.right.length;
+              let width = baseKeys.right[0]?.length ?? 1;
+              if (node.args[3] && node.args[3]._tag !== "Missing") {
+                const heightArg = toNumber(scalar(yield* visit(node.args[3])));
+                if (isError(heightArg)) return heightArg;
+                height = Math.trunc(heightArg.value);
+              }
+              if (node.args[4] && node.args[4]._tag !== "Missing") {
+                const widthArg = toNumber(scalar(yield* visit(node.args[4])));
+                if (isError(widthArg)) return widthArg;
+                width = Math.trunc(widthArg.value);
+              }
+              if (height < 1 || width < 1) return error("#REF!");
+              const startRow = topLeft.value.row + Math.trunc(rowOffsetArg.value);
+              const startCol = topLeft.value.column + Math.trunc(colOffsetArg.value);
+              if (startRow < 1 || startCol < 1) return error("#REF!");
+              const endRow = startRow + height - 1;
+              const endCol = startCol + width - 1;
+              if (options.grid && (endRow > options.grid.rows || endCol > options.grid.columns))
+                return error("#REF!");
+              const maxCells = options.maxRangeCells ?? 10000;
+              if (!Number.isSafeInteger(height * width) || height * width > maxCells)
+                return error("#REF!");
+              if (height === 1 && width === 1) {
+                return yield* resolver.get(
+                  addressKey("cell", `${columnLetters(startCol)}${startRow}`, topLeft.value.sheet),
+                );
+              }
+              const rows: Scalar[][] = [];
+              for (let r = startRow; r <= endRow; r++) {
+                const values: Scalar[] = [];
+                for (let c = startCol; c <= endCol; c++) {
+                  values.push(
+                    scalar(
+                      yield* resolver.get(
+                        addressKey("cell", `${columnLetters(c)}${r}`, topLeft.value.sheet),
+                      ),
+                    ),
+                  );
+                }
+                rows.push(values);
+              }
+              return range(rows);
+            }
             if (name === "AND" || name === "OR") {
               if (!node.args.length) return error("#VALUE!");
               let result = name === "AND";
@@ -874,6 +1100,11 @@ export function evaluateWithServices<E, R, ER, RR>(
                 Option.orElse(() => smallFinance(name, args, referenceArguments)),
                 Option.orElse(() => smallLookup(name, args)),
                 Option.orElse(() => smallDatabase(name, args, options.criteria)),
+                Option.orElse(() => evaluateMediumMath(name, args, referenceArguments)),
+                Option.orElse(() => evaluateMediumText(name, args, options)),
+                Option.orElse(() => evaluateMediumDate(name, args, options)),
+                Option.orElse(() => evaluateMediumStats(name, args, referenceArguments)),
+                Option.orElse(() => evaluateMediumLookup(name, args)),
               ),
               () => error("#NAME?"),
             );

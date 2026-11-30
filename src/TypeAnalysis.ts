@@ -13,28 +13,59 @@ import { isError, toBoolean, toNumber } from "./Value.js";
 const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   ABS: { parameters: ["Number"], returns: "Number" },
   ACOS: { parameters: ["Number"], returns: "Number" },
+  ACOSH: { parameters: ["Number"], returns: "Number" },
+  ACOT: { parameters: ["Number"], returns: "Number" },
+  ACOTH: { parameters: ["Number"], returns: "Number" },
+  ADDRESS: {
+    parameters: ["Number", "Number"],
+    optionalParameters: ["Number", "Boolean", "Text"],
+    returns: "Text",
+  },
   ASIN: { parameters: ["Number"], returns: "Number" },
+  ASINH: { parameters: ["Number"], returns: "Number" },
   ATAN: { parameters: ["Number"], returns: "Number" },
   ATAN2: { parameters: ["Number", "Number"], returns: "Number" },
+  ATANH: { parameters: ["Number"], returns: "Number" },
+  CEILING: { parameters: ["Number"], optionalParameters: ["Number", "Number"], returns: "Number" },
+  CHAR: { parameters: ["Number"], returns: "Text" },
+  CLEAN: { parameters: ["Text"], returns: "Text" },
+  CODE: { parameters: ["Text"], returns: "Number" },
+  COMBIN: { parameters: ["Number", "Number"], returns: "Number" },
+  CORREL: { parameters: ["Value", "Value"], returns: "Number" },
   COS: { parameters: ["Number"], returns: "Number" },
+  COSH: { parameters: ["Number"], returns: "Number" },
+  COT: { parameters: ["Number"], returns: "Number" },
+  COVAR: { parameters: ["Value", "Value"], returns: "Number" },
+  CSC: { parameters: ["Number"], returns: "Number" },
   DATE: { parameters: ["Number", "Number", "Number"], returns: "Number" },
+  DATEDIF: { parameters: ["Value", "Value", "Text"], returns: "Number" },
+  DATEVALUE: { parameters: ["Text"], returns: "Number" },
+  DAYS: { parameters: ["Value", "Value"], returns: "Number" },
+  DAYS360: { parameters: ["Value", "Value"], optionalParameters: ["Boolean"], returns: "Number" },
   DDB: {
     parameters: ["Number", "Number", "Number", "Number"],
     optionalParameters: ["Number"],
     returns: "Number",
   },
   DEGREES: { parameters: ["Number"], returns: "Number" },
+  DOLLAR: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Text" },
+  EDATE: { parameters: ["Value", "Number"], returns: "Number" },
+  EOMONTH: { parameters: ["Value", "Number"], returns: "Number" },
   EVEN: { parameters: ["Number"], returns: "Number" },
   EXACT: { parameters: ["Text", "Text"], returns: "Boolean" },
   EXP: { parameters: ["Number"], returns: "Number" },
   FACT: { parameters: ["Number"], returns: "Number" },
   FIND: { parameters: ["Text", "Text"], optionalParameters: ["Number"], returns: "Number" },
+  FIXED: { parameters: ["Number"], optionalParameters: ["Number", "Boolean"], returns: "Text" },
+  FLOOR: { parameters: ["Number"], optionalParameters: ["Number", "Number"], returns: "Number" },
+  FORECAST: { parameters: ["Number", "Value", "Value"], returns: "Number" },
   FV: {
     parameters: ["Number", "Number", "Number"],
     optionalParameters: ["Number", "Number"],
     returns: "Number",
   },
   INT: { parameters: ["Number"], returns: "Number" },
+  INTERCEPT: { parameters: ["Value", "Value"], returns: "Number" },
   ISBLANK: { parameters: ["Value"], returns: "Boolean" },
   ISERR: { parameters: ["Value"], returns: "Boolean" },
   ISERROR: { parameters: ["Value"], returns: "Boolean" },
@@ -42,7 +73,9 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   ISNA: { parameters: ["Value"], returns: "Boolean" },
   ISNONTEXT: { parameters: ["Value"], returns: "Boolean" },
   ISNUMBER: { parameters: ["Value"], returns: "Boolean" },
+  ISOWEEKNUM: { parameters: ["Value"], returns: "Number" },
   ISTEXT: { parameters: ["Value"], returns: "Boolean" },
+  LARGE: { parameters: ["Value", "Number"], returns: "Number" },
   LEFT: { parameters: ["Text"], optionalParameters: ["Number"], returns: "Text" },
   LEN: { parameters: ["Text"], returns: "Number" },
   LN: { parameters: ["Number"], returns: "Number" },
@@ -51,7 +84,13 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   LOWER: { parameters: ["Text"], returns: "Text" },
   MID: { parameters: ["Text", "Number", "Number"], returns: "Text" },
   MOD: { parameters: ["Number", "Number"], returns: "Number" },
+  MROUND: { parameters: ["Number", "Number"], returns: "Number" },
   NA: { parameters: [], returns: "Error" },
+  NETWORKDAYS: {
+    parameters: ["Value", "Value"],
+    optionalParameters: ["Value"],
+    returns: "Number",
+  },
   NOT: { parameters: ["Boolean"], returns: "Boolean" },
   NOW: { parameters: [], returns: "Number" },
   NPER: {
@@ -59,7 +98,14 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
     optionalParameters: ["Number", "Number"],
     returns: "Number",
   },
+  NUMBERVALUE: {
+    parameters: ["Value"],
+    optionalParameters: ["Text", "Text"],
+    returns: "Number",
+  },
   ODD: { parameters: ["Number"], returns: "Number" },
+  PERCENTILE: { parameters: ["Value", "Number"], returns: "Number" },
+  PERMUT: { parameters: ["Number", "Number"], returns: "Number" },
   PI: { parameters: [], returns: "Number" },
   PMT: {
     parameters: ["Number", "Number", "Number"],
@@ -73,7 +119,12 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
     optionalParameters: ["Number", "Number"],
     returns: "Number",
   },
+  QUARTILE: { parameters: ["Value", "Number"], returns: "Number" },
+  QUOTIENT: { parameters: ["Number", "Number"], returns: "Number" },
   RADIANS: { parameters: ["Number"], returns: "Number" },
+  RAND: { parameters: [], returns: "Number" },
+  RANDBETWEEN: { parameters: ["Number", "Number"], returns: "Number" },
+  RANK: { parameters: ["Number", "Value"], optionalParameters: ["Number"], returns: "Number" },
   RATE: {
     parameters: ["Number", "Number", "Number"],
     optionalParameters: ["Number", "Number", "Number"],
@@ -83,9 +134,18 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   REPT: { parameters: ["Text", "Number"], returns: "Text" },
   RIGHT: { parameters: ["Text"], optionalParameters: ["Number"], returns: "Text" },
   ROUND: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
+  ROUNDDOWN: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
+  ROUNDUP: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
+  SEARCH: { parameters: ["Text", "Text"], optionalParameters: ["Number"], returns: "Number" },
+  SEC: { parameters: ["Number"], returns: "Number" },
+  SIGN: { parameters: ["Number"], returns: "Number" },
   SIN: { parameters: ["Number"], returns: "Number" },
+  SINH: { parameters: ["Number"], returns: "Number" },
   SLN: { parameters: ["Number", "Number", "Number"], returns: "Number" },
+  SLOPE: { parameters: ["Value", "Value"], returns: "Number" },
+  SMALL: { parameters: ["Value", "Number"], returns: "Number" },
   SQRT: { parameters: ["Number"], returns: "Number" },
+  SQRTPI: { parameters: ["Number"], returns: "Number" },
   SUBSTITUTE: {
     parameters: ["Text", "Text", "Text"],
     optionalParameters: ["Number"],
@@ -93,11 +153,23 @@ const builtInSignatures: Readonly<Record<string, FunctionSignature>> = {
   },
   SYD: { parameters: ["Number", "Number", "Number", "Number"], returns: "Number" },
   TAN: { parameters: ["Number"], returns: "Number" },
+  TANH: { parameters: ["Number"], returns: "Number" },
+  TEXT: { parameters: ["Value", "Text"], returns: "Text" },
   TIME: { parameters: ["Number", "Number", "Number"], returns: "Number" },
+  TIMEVALUE: { parameters: ["Text"], returns: "Number" },
   TODAY: { parameters: [], returns: "Number" },
   TRIM: { parameters: ["Text"], returns: "Text" },
   TRUNC: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
+  UNICHAR: { parameters: ["Number"], returns: "Text" },
+  UNICODE: { parameters: ["Text"], returns: "Number" },
   UPPER: { parameters: ["Text"], returns: "Text" },
+  WEEKNUM: { parameters: ["Value"], optionalParameters: ["Number"], returns: "Number" },
+  WORKDAY: { parameters: ["Value", "Number"], optionalParameters: ["Value"], returns: "Number" },
+  YEARFRAC: {
+    parameters: ["Value", "Value"],
+    optionalParameters: ["Number"],
+    returns: "Number",
+  },
 };
 
 const datePartFunctions = new Set(["DAY", "HOUR", "MINUTE", "MONTH", "SECOND", "WEEKDAY", "YEAR"]);
@@ -118,6 +190,7 @@ const databaseFunctions = new Set([
 ]);
 const numberSequenceMinCount: Readonly<Record<string, number>> = {
   SUM: 0,
+  SUMSQ: 0,
   MIN: 0,
   MAX: 0,
   PRODUCT: 0,
@@ -126,6 +199,13 @@ const numberSequenceMinCount: Readonly<Record<string, number>> = {
   VARP: 1,
   STDEV: 2,
   VAR: 2,
+  GCD: 1,
+  LCM: 1,
+  MEDIAN: 1,
+  MODE: 1,
+  AVEDEV: 1,
+  GEOMEAN: 1,
+  HARMEAN: 1,
 };
 
 function isValidDateText(value: string): boolean {
@@ -582,7 +662,7 @@ export const analyzeFormulaTypes = (
               result.push("Number");
             return unique(result);
           }
-          if (node.name === "AND" || node.name === "OR") {
+          if (node.name === "AND" || node.name === "OR" || node.name === "XOR") {
             if (node.args.length === 0) {
               report(node, path, "definite", `${node.name} expects at least 1 argument`);
               return ["Error"];
@@ -1123,6 +1203,284 @@ export const analyzeFormulaTypes = (
             const fallback = infer(node.args[1]!, `${path}.args[1]`);
             if (first.length === 1 && first[0] === "Error") return fallback;
             return unique([...first.filter((type) => type !== "Error"), ...fallback]);
+          }
+          if (node.name === "IFNA") {
+            if (node.args.length !== 2) {
+              report(node, path, "definite", "IFNA expects 2 arguments");
+              return ["Error"];
+            }
+            const first = infer(node.args[0]!, `${path}.args[0]`);
+            if (node.args[0]?._tag === "Literal" && node.args[0].value._tag !== "Error")
+              return first;
+            const fallback = infer(node.args[1]!, `${path}.args[1]`);
+            return unique([...first, ...fallback]);
+          }
+          if (node.name === "IFS") {
+            if (node.args.length < 2 || node.args.length % 2 !== 0) {
+              report(node, path, "definite", "IFS expects an even number of arguments");
+              return ["Error"];
+            }
+            const result: FormulaType[] = [];
+            let guaranteedMatch = false;
+            for (let i = 0; i < node.args.length; i += 2) {
+              const condNode = node.args[i]!;
+              const cond = conversion(
+                condNode,
+                infer(condNode, `${path}.args[${i}]`),
+                "Boolean",
+                `${path}.args[${i}]`,
+              );
+              if (cond.includes("Error")) result.push("Error");
+              if (cond.includes("Unknown")) result.push("Unknown");
+              const known = knownBoolean(condNode);
+              if (Option.isSome(known) && known.value === false) continue;
+              const valNode = node.args[i + 1]!;
+              result.push(
+                ...(valNode._tag === "Missing"
+                  ? (["Number"] as const)
+                  : infer(valNode, `${path}.args[${i + 1}]`)),
+              );
+              if (Option.isSome(known) && known.value === true) {
+                guaranteedMatch = true;
+                break;
+              }
+            }
+            if (!guaranteedMatch) result.push("Error");
+            return unique(result);
+          }
+          if (node.name === "SWITCH") {
+            if (node.args.length < 3) {
+              report(node, path, "definite", "SWITCH expects at least 3 arguments");
+              return ["Error"];
+            }
+            const exprTypes = infer(node.args[0]!, `${path}.args[0]`);
+            const result: FormulaType[] = [];
+            if (exprTypes.includes("Error")) result.push("Error");
+            if (exprTypes.includes("Unknown")) result.push("Unknown");
+            const pairEnd = node.args.length - ((node.args.length - 1) % 2);
+            for (let i = 1; i < pairEnd; i += 2) {
+              const keyTypes = infer(node.args[i]!, `${path}.args[${i}]`);
+              if (keyTypes.includes("Error")) result.push("Error");
+              if (keyTypes.includes("Unknown")) result.push("Unknown");
+              const valNode = node.args[i + 1]!;
+              result.push(
+                ...(valNode._tag === "Missing"
+                  ? (["Number"] as const)
+                  : infer(valNode, `${path}.args[${i + 1}]`)),
+              );
+            }
+            if (pairEnd < node.args.length) {
+              const defNode = node.args[pairEnd]!;
+              result.push(
+                ...(defNode._tag === "Missing"
+                  ? (["Number"] as const)
+                  : infer(defNode, `${path}.args[${pairEnd}]`)),
+              );
+            } else {
+              result.push("Error");
+            }
+            return unique(result);
+          }
+          if (node.name === "CONCATENATE") {
+            if (node.args.length === 0) {
+              report(node, path, "definite", "CONCATENATE expects at least 1 argument");
+              return ["Error"];
+            }
+            let definiteError = false;
+            let possibleError = false;
+            let unknown = false;
+            for (const [index, arg] of node.args.entries()) {
+              const converted = conversion(
+                arg,
+                infer(arg, `${path}.args[${index}]`),
+                "Text",
+                `${path}.args[${index}]`,
+              );
+              if (converted.includes("Error")) {
+                possibleError = true;
+                if (converted.length === 1) definiteError = true;
+              }
+              if (converted.includes("Unknown")) unknown = true;
+            }
+            if (definiteError) return ["Error"];
+            return unique([
+              "Text",
+              ...(possibleError ? ["Error" as const] : []),
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (node.name === "SUMPRODUCT") {
+            if (node.args.length === 0) {
+              report(node, path, "definite", "SUMPRODUCT expects at least 1 argument");
+              return ["Error"];
+            }
+            let unknown = false;
+            let possibleError = false;
+            for (const [index, arg] of node.args.entries()) {
+              const types = infer(arg, `${path}.args[${index}]`);
+              if (types.includes("Unknown")) unknown = true;
+              if (types.includes("Error")) possibleError = true;
+            }
+            return unique([
+              "Number",
+              ...(possibleError ? ["Error" as const] : []),
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (["SUMIFS", "COUNTIFS", "AVERAGEIFS", "MAXIFS", "MINIFS"].includes(node.name)) {
+            const hasTarget = node.name !== "COUNTIFS";
+            const minArgs = hasTarget ? 3 : 2;
+            const pairStart = hasTarget ? 1 : 0;
+            if (node.args.length < minArgs || (node.args.length - pairStart) % 2 !== 0) {
+              report(node, path, "definite", `${node.name} has invalid argument count`);
+              return ["Error"];
+            }
+            let possibleError = node.name === "AVERAGEIFS";
+            let unknown = false;
+            for (const [index, arg] of node.args.entries()) {
+              const types = infer(arg, `${path}.args[${index}]`);
+              if (types.includes("Error")) possibleError = true;
+              if (types.includes("Unknown")) unknown = true;
+            }
+            return unique([
+              "Number",
+              ...(possibleError ? ["Error" as const] : []),
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (node.name === "XLOOKUP") {
+            if (node.args.length < 3 || node.args.length > 6) {
+              report(node, path, "definite", "XLOOKUP expects 3 to 6 arguments");
+              return ["Error"];
+            }
+            const lookupTypes = infer(node.args[0]!, `${path}.args[0]`);
+            const lookupSource = inspectLookupSource(node.args[1]!, `${path}.args[1]`, "XLOOKUP");
+            const returnSource = inspectLookupSource(node.args[2]!, `${path}.args[2]`, "XLOOKUP");
+            const fallbackTypes =
+              node.args[3] && node.args[3]._tag !== "Missing"
+                ? infer(node.args[3], `${path}.args[3]`)
+                : undefined;
+            const matchModeTypes =
+              node.args[4] && node.args[4]._tag !== "Missing"
+                ? conversion(
+                    node.args[4],
+                    infer(node.args[4], `${path}.args[4]`),
+                    "Number",
+                    `${path}.args[4]`,
+                  )
+                : (["Number"] as const);
+            const searchModeTypes =
+              node.args[5] && node.args[5]._tag !== "Missing"
+                ? conversion(
+                    node.args[5],
+                    infer(node.args[5], `${path}.args[5]`),
+                    "Number",
+                    `${path}.args[5]`,
+                  )
+                : (["Number"] as const);
+            if (
+              Option.isNone(lookupSource) ||
+              Option.isNone(returnSource) ||
+              lookupTypes.every((type) => type === "Error" || type === "Range") ||
+              (!matchModeTypes.includes("Number") && !matchModeTypes.includes("Unknown")) ||
+              (!searchModeTypes.includes("Number") && !searchModeTypes.includes("Unknown"))
+            )
+              return ["Error"];
+            let cellTypes: readonly FormulaType[];
+            if (returnSource.value.kind === "expanded") {
+              cellTypes = unique(
+                expandCellTypes(
+                  returnSource.value.keys.flat(),
+                  node.args[2]!,
+                  `${path}.args[2]`,
+                ).types.flat(),
+              );
+            } else {
+              cellTypes =
+                returnSource.value.types.includes("Range") ||
+                returnSource.value.types.includes("Unknown")
+                  ? ["Unknown"]
+                  : returnSource.value.types.filter((type) => type !== "Error");
+            }
+            const unknown =
+              lookupTypes.includes("Unknown") ||
+              matchModeTypes.includes("Unknown") ||
+              searchModeTypes.includes("Unknown");
+            return unique([
+              ...cellTypes,
+              ...(fallbackTypes ?? ["Error" as const]),
+              ...(unknown ? ["Unknown" as const] : []),
+            ]);
+          }
+          if (node.name === "ROW" || node.name === "COLUMN") {
+            if (node.args.length !== 1) {
+              report(node, path, "definite", `${node.name} expects 1 argument`);
+              return ["Error"];
+            }
+            const target = node.args[0]!;
+            if (
+              target._tag === "Reference" ||
+              target._tag === "Range" ||
+              (target._tag === "Binary" && target.operator === "!")
+            ) {
+              return ["Number"];
+            }
+            report(target, `${path}.args[0]`, "definite", `${node.name} expects a reference`);
+            return ["Error"];
+          }
+          if (node.name === "INDIRECT") {
+            if (node.args.length < 1 || node.args.length > 2) {
+              report(node, path, "definite", "INDIRECT expects 1 to 2 arguments");
+              return ["Error"];
+            }
+            const refTypes = conversion(
+              node.args[0]!,
+              infer(node.args[0]!, `${path}.args[0]`),
+              "Text",
+              `${path}.args[0]`,
+            );
+            const a1Types =
+              node.args[1] && node.args[1]._tag !== "Missing"
+                ? conversion(
+                    node.args[1],
+                    infer(node.args[1], `${path}.args[1]`),
+                    "Boolean",
+                    `${path}.args[1]`,
+                  )
+                : (["Boolean"] as const);
+            if (
+              (!refTypes.includes("Text") && !refTypes.includes("Unknown")) ||
+              (!a1Types.includes("Boolean") && !a1Types.includes("Unknown"))
+            )
+              return ["Error"];
+            return ["Unknown", "Error"];
+          }
+          if (node.name === "OFFSET") {
+            if (node.args.length < 3 || node.args.length > 5) {
+              report(node, path, "definite", "OFFSET expects 3 to 5 arguments");
+              return ["Error"];
+            }
+            const base = node.args[0]!;
+            if (
+              base._tag !== "Reference" &&
+              base._tag !== "Range" &&
+              !(base._tag === "Binary" && base.operator === "!")
+            ) {
+              report(base, `${path}.args[0]`, "definite", "OFFSET expects a reference");
+              return ["Error"];
+            }
+            for (let i = 1; i < node.args.length; i++) {
+              const arg = node.args[i]!;
+              if (arg._tag === "Missing") continue;
+              const num = conversion(
+                arg,
+                infer(arg, `${path}.args[${i}]`),
+                "Number",
+                `${path}.args[${i}]`,
+              );
+              if (!num.includes("Number") && !num.includes("Unknown")) return ["Error"];
+            }
+            return ["Unknown", "Error"];
           }
           if (node.name === "CHOOSE") {
             if (node.args.length < 2) {

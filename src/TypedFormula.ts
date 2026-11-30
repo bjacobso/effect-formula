@@ -219,7 +219,7 @@ const strictBuiltIns: Readonly<Record<string, StrictBuiltInSignature>> = {
   NA: { parameters: [], returns: "Error" },
   // Logical built-ins
   NOT: { parameters: ["Boolean"], returns: "Boolean" },
-  // Math built-ins implemented in Engine / SmallExtra
+  // Math built-ins implemented in Engine / SmallExtra / MediumMath
   ABS: { parameters: ["Number"], returns: "Number" },
   INT: { parameters: ["Number"], returns: "Number" },
   SQRT: { parameters: ["Number"], returns: "Number" },
@@ -230,11 +230,16 @@ const strictBuiltIns: Readonly<Record<string, StrictBuiltInSignature>> = {
   COS: { parameters: ["Number"], returns: "Number" },
   TAN: { parameters: ["Number"], returns: "Number" },
   ROUND: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
+  ROUNDUP: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
+  ROUNDDOWN: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
+  FLOOR: { parameters: ["Number"], optionalParameters: ["Number", "Number"], returns: "Number" },
+  CEILING: { parameters: ["Number"], optionalParameters: ["Number", "Number"], returns: "Number" },
+  SIGN: { parameters: ["Number"], returns: "Number" },
   TRUNC: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
   LOG: { parameters: ["Number"], optionalParameters: ["Number"], returns: "Number" },
   MOD: { parameters: ["Number", "Number"], returns: "Number" },
   POWER: { parameters: ["Number", "Number"], returns: "Number" },
-  // Text built-ins implemented in Engine / SmallExtra
+  // Text built-ins implemented in Engine / SmallExtra / MediumText
   LEN: { parameters: ["Text"], returns: "Number" },
   LOWER: { parameters: ["Text"], returns: "Text" },
   UPPER: { parameters: ["Text"], returns: "Text" },
@@ -244,6 +249,7 @@ const strictBuiltIns: Readonly<Record<string, StrictBuiltInSignature>> = {
   MID: { parameters: ["Text", "Number", "Number"], returns: "Text" },
   EXACT: { parameters: ["Text", "Text"], returns: "Boolean" },
   FIND: { parameters: ["Text", "Text"], optionalParameters: ["Number"], returns: "Number" },
+  SEARCH: { parameters: ["Text", "Text"], optionalParameters: ["Number"], returns: "Number" },
   SUBSTITUTE: {
     parameters: ["Text", "Text", "Text"],
     optionalParameters: ["Number"],
@@ -251,6 +257,11 @@ const strictBuiltIns: Readonly<Record<string, StrictBuiltInSignature>> = {
   },
   REPLACE: { parameters: ["Text", "Number", "Number", "Text"], returns: "Text" },
   VALUE: { parameters: ["Text"], returns: "Number" },
+  TEXT: { parameters: ["Number", "Text"], returns: "Text" },
+  // Date built-ins implemented in MediumDate
+  EDATE: { parameters: ["Number", "Number"], returns: "Number" },
+  EOMONTH: { parameters: ["Number", "Number"], returns: "Number" },
+  DAYS: { parameters: ["Number", "Number"], returns: "Number" },
 };
 
 const infoBuiltIns = new Set([
@@ -263,7 +274,7 @@ const infoBuiltIns = new Set([
   "ISNA",
 ]);
 
-const numericAggregates = new Set(["SUM", "AVERAGE", "MIN", "MAX", "PRODUCT"]);
+const numericAggregates = new Set(["SUM", "AVERAGE", "MIN", "MAX", "PRODUCT", "MEDIAN"]);
 
 function staticNumber(node: Ast): Option.Option<number> {
   if (node._tag === "Literal" && node.value._tag === "Number") return Option.some(node.value.value);
@@ -557,6 +568,259 @@ export function typedFormula<
             if (isDefiniteError(first)) return fallback;
             return uniqueTypes([...first.filter((type) => type !== "Error"), ...fallback]);
           }
+          if (node.name === "IFNA") {
+            if (node.args.length !== 2) {
+              report(node, path, "Arity", "IFNA expects 2 arguments");
+              return ["Error"];
+            }
+            const firstNode = node.args[0]!;
+            const first = infer(firstNode, `${path}.args[0]`);
+            if (firstNode._tag === "Literal" && firstNode.value._tag !== "Error") return first;
+            const fallback = infer(node.args[1]!, `${path}.args[1]`);
+            return uniqueTypes([...first, ...fallback]);
+          }
+          if (node.name === "IFS") {
+            if (node.args.length < 2 || node.args.length % 2 !== 0) {
+              report(node, path, "Arity", "IFS expects an even number of arguments");
+              return ["Error"];
+            }
+            const branchTypes: FormulaType[] = [];
+            let guaranteed = false;
+            for (let i = 0; i < node.args.length; i += 2) {
+              const condNode = node.args[i]!;
+              const condTypes = infer(condNode, `${path}.args[${i}]`);
+              if (!condTypes.every((type) => type === "Boolean" || type === "Error"))
+                report(condNode, `${path}.args[${i}]`, "ArgumentType", "IFS expects Boolean");
+              if (condTypes.includes("Error")) branchTypes.push("Error");
+              const known = knownBoolean(condNode);
+              if (Option.isSome(known) && known.value === false) continue;
+              const valTypes = infer(node.args[i + 1]!, `${path}.args[${i + 1}]`);
+              branchTypes.push(...valTypes);
+              if (Option.isSome(known) && known.value === true) {
+                guaranteed = true;
+                break;
+              }
+            }
+            if (!guaranteed) branchTypes.push("Error");
+            return uniqueTypes(branchTypes);
+          }
+          if (node.name === "SWITCH") {
+            if (node.args.length < 3) {
+              report(node, path, "Arity", "SWITCH expects at least 3 arguments");
+              return ["Error"];
+            }
+            const exprNode = node.args[0]!;
+            const exprTypes = infer(exprNode, `${path}.args[0]`);
+            if (!isScalarOnly(exprTypes))
+              report(exprNode, `${path}.args[0]`, "ArgumentType", "SWITCH expects a scalar value");
+            const exprNonError = exprTypes.filter((type) => type !== "Error");
+            const branchTypes: FormulaType[] = [];
+            if (exprTypes.includes("Error")) branchTypes.push("Error");
+            const pairEnd = node.args.length - ((node.args.length - 1) % 2);
+            for (let i = 1; i < pairEnd; i += 2) {
+              const caseNode = node.args[i]!;
+              const caseTypes = infer(caseNode, `${path}.args[${i}]`);
+              const caseNonError = caseTypes.filter((type) => type !== "Error");
+              if (
+                exprNonError.length === 1 &&
+                caseNonError.length > 0 &&
+                !caseNonError.every((type) => type === exprNonError[0])
+              ) {
+                report(
+                  caseNode,
+                  `${path}.args[${i}]`,
+                  "ArgumentType",
+                  `SWITCH case expects ${exprNonError[0]}`,
+                );
+              }
+              if (caseTypes.includes("Error")) branchTypes.push("Error");
+              branchTypes.push(...infer(node.args[i + 1]!, `${path}.args[${i + 1}]`));
+            }
+            if (pairEnd < node.args.length) {
+              branchTypes.push(...infer(node.args[pairEnd]!, `${path}.args[${pairEnd}]`));
+            } else {
+              branchTypes.push("Error");
+            }
+            return uniqueTypes(branchTypes);
+          }
+          if (node.name === "CONCATENATE") {
+            if (!node.args.length) {
+              report(node, path, "Arity", "CONCATENATE expects an argument");
+              return ["Error"];
+            }
+            let definiteError = false;
+            let possibleError = false;
+            node.args.forEach((arg, index) => {
+              const types = infer(arg, `${path}.args[${index}]`);
+              if (types.includes("Error")) possibleError = true;
+              if (isDefiniteError(types)) definiteError = true;
+              if (!types.every((type) => type === "Text" || type === "Error"))
+                report(arg, `${path}.args[${index}]`, "ArgumentType", "CONCATENATE expects Text");
+            });
+            return definiteError ? ["Error"] : possibleError ? ["Text", "Error"] : ["Text"];
+          }
+          if (node.name === "SUMIFS" || node.name === "COUNTIFS" || node.name === "AVERAGEIFS") {
+            const hasTarget = node.name !== "COUNTIFS";
+            const minArgs = hasTarget ? 3 : 2;
+            const pairStart = hasTarget ? 1 : 0;
+            if (node.args.length < minArgs || (node.args.length - pairStart) % 2 !== 0) {
+              report(node, path, "Arity", `${node.name} has invalid argument count`);
+              return ["Error"];
+            }
+            let expectedRows: number | undefined;
+            let expectedCols: number | undefined;
+            const checkShape = (
+              arg: Ast,
+              argPath: string,
+              keysOpt: Option.Option<readonly (readonly string[])[]>,
+            ) => {
+              if (Option.isNone(keysOpt)) return;
+              const rows = keysOpt.value.length;
+              const cols = keysOpt.value[0]?.length ?? 0;
+              if (expectedRows === undefined) {
+                expectedRows = rows;
+                expectedCols = cols;
+              } else if (rows !== expectedRows || cols !== expectedCols) {
+                report(arg, argPath, "RangeShape", `${node.name} ranges must have matching shapes`);
+              }
+            };
+            if (hasTarget) {
+              checkShape(
+                node.args[0]!,
+                `${path}.args[0]`,
+                inspectCellSource(node.args[0]!, `${path}.args[0]`, node.name, true),
+              );
+            }
+            let definiteError = false;
+            let possibleError = false;
+            for (let i = pairStart; i < node.args.length; i += 2) {
+              checkShape(
+                node.args[i]!,
+                `${path}.args[${i}]`,
+                inspectCellSource(node.args[i]!, `${path}.args[${i}]`, node.name, false),
+              );
+              const critNode = node.args[i + 1]!;
+              const critTypes = infer(critNode, `${path}.args[${i + 1}]`);
+              if (!isScalarOnly(critTypes))
+                report(
+                  critNode,
+                  `${path}.args[${i + 1}]`,
+                  "ArgumentType",
+                  `${node.name} expects a scalar criterion`,
+                );
+              if (critTypes.includes("Error")) possibleError = true;
+              if (isDefiniteError(critTypes)) definiteError = true;
+            }
+            if (definiteError) return ["Error"];
+            return possibleError ? ["Number", "Error"] : ["Number"];
+          }
+          if (node.name === "XLOOKUP") {
+            if (node.args.length < 3 || node.args.length > 6) {
+              report(node, path, "Arity", "XLOOKUP expects 3 to 6 arguments");
+              return ["Error"];
+            }
+            const lookupNode = node.args[0]!;
+            const lookupTypes = infer(lookupNode, `${path}.args[0]`);
+            if (!isScalarOnly(lookupTypes))
+              report(
+                lookupNode,
+                `${path}.args[0]`,
+                "ArgumentType",
+                "XLOOKUP expects a scalar lookup value",
+              );
+            const lookupKeysOpt = inspectCellSource(
+              node.args[1]!,
+              `${path}.args[1]`,
+              "XLOOKUP",
+              false,
+            );
+            const returnKeysOpt = inspectCellSource(
+              node.args[2]!,
+              `${path}.args[2]`,
+              "XLOOKUP",
+              false,
+            );
+            if (
+              Option.isSome(lookupKeysOpt) &&
+              lookupKeysOpt.value.length > 1 &&
+              (lookupKeysOpt.value[0]?.length ?? 0) > 1
+            ) {
+              report(
+                node.args[1]!,
+                `${path}.args[1]`,
+                "RangeShape",
+                "XLOOKUP lookup_array must be a single row or column",
+              );
+            }
+            if (Option.isSome(lookupKeysOpt) && Option.isSome(returnKeysOpt)) {
+              const lRows = lookupKeysOpt.value.length;
+              const lCols = lookupKeysOpt.value[0]?.length ?? 0;
+              const rRows = returnKeysOpt.value.length;
+              const rCols = returnKeysOpt.value[0]?.length ?? 0;
+              const isHoriz = lRows === 1 && lCols > 1;
+              if (lRows * lCols > 1 && (isHoriz ? rCols !== lCols : rRows !== lRows)) {
+                report(
+                  node.args[2]!,
+                  `${path}.args[2]`,
+                  "RangeShape",
+                  "XLOOKUP return_array dimension must match lookup_array",
+                );
+              }
+            }
+            const fallbackTypes =
+              node.args[3] && node.args[3]._tag !== "Missing"
+                ? infer(node.args[3], `${path}.args[3]`)
+                : undefined;
+            let matchModeTypes: readonly FormulaType[] = ["Number"];
+            if (node.args[4] && node.args[4]._tag !== "Missing") {
+              matchModeTypes = infer(node.args[4], `${path}.args[4]`);
+              if (!matchModeTypes.every((type) => type === "Number" || type === "Error"))
+                report(node.args[4], `${path}.args[4]`, "ArgumentType", "XLOOKUP expects Number");
+              const knownMode = staticNumber(node.args[4]);
+              if (Option.isSome(knownMode) && ![-1, 0, 1, 2].includes(Math.trunc(knownMode.value)))
+                report(
+                  node.args[4],
+                  `${path}.args[4]`,
+                  "ArgumentType",
+                  "XLOOKUP match_mode must be -1, 0, 1, or 2",
+                );
+            }
+            let searchModeTypes: readonly FormulaType[] = ["Number"];
+            if (node.args[5] && node.args[5]._tag !== "Missing") {
+              searchModeTypes = infer(node.args[5], `${path}.args[5]`);
+              if (!searchModeTypes.every((type) => type === "Number" || type === "Error"))
+                report(node.args[5], `${path}.args[5]`, "ArgumentType", "XLOOKUP expects Number");
+              const knownSearch = staticNumber(node.args[5]);
+              if (
+                Option.isSome(knownSearch) &&
+                ![-2, -1, 1, 2].includes(Math.trunc(knownSearch.value))
+              )
+                report(
+                  node.args[5],
+                  `${path}.args[5]`,
+                  "ArgumentType",
+                  "XLOOKUP search_mode must be -2, -1, 1, or 2",
+                );
+            }
+            if (
+              isDefiniteError(lookupTypes) ||
+              isDefiniteError(matchModeTypes) ||
+              isDefiniteError(searchModeTypes)
+            )
+              return ["Error"];
+            if (Option.isNone(returnKeysOpt)) return ["Unknown"];
+            const resultTypes = typesForKeys(returnKeysOpt.value.flat());
+            if (!resultTypes.length) return ["Unknown"];
+            const possibleError =
+              lookupTypes.includes("Error") ||
+              matchModeTypes.includes("Error") ||
+              searchModeTypes.includes("Error");
+            return uniqueTypes([
+              ...resultTypes,
+              ...(fallbackTypes ?? []),
+              ...(possibleError ? ["Error" as const] : []),
+            ]);
+          }
           if (node.name === "CHOOSE") {
             if (node.args.length < 2) {
               report(node, path, "Arity", "CHOOSE expects at least 2 arguments");
@@ -586,7 +850,7 @@ export function typedFormula<
               .flatMap((arg, offset) => infer(arg, `${path}.args[${offset + 1}]`));
             return uniqueTypes(["Error", ...branchTypes]);
           }
-          if (node.name === "AND" || node.name === "OR") {
+          if (node.name === "AND" || node.name === "OR" || node.name === "XOR") {
             if (!node.args.length) {
               report(node, path, "Arity", `${node.name} expects an argument`);
               return ["Error"];
@@ -1197,6 +1461,11 @@ export function typedFormula<
       ...rest: readonly Expression<boolean>[]
     ): Expression<boolean> =>
       expression({ _tag: "Call", name: "OR", args: [first.ast, ...rest.map((arg) => arg.ast)] }),
+    xor: (
+      first: Expression<boolean>,
+      ...rest: readonly Expression<boolean>[]
+    ): Expression<boolean> =>
+      expression({ _tag: "Call", name: "XOR", args: [first.ast, ...rest.map((arg) => arg.ast)] }),
     not: (value: Expression<boolean>): Expression<boolean> =>
       expression({ _tag: "Call", name: "NOT", args: [value.ast] }),
     if<T, U>(
@@ -1208,6 +1477,28 @@ export function typedFormula<
     },
     ifError<T, U>(value: Expression<T>, fallback: Expression<U>): Expression<T | U> {
       return expression({ _tag: "Call", name: "IFERROR", args: [value.ast, fallback.ast] });
+    },
+    ifNa<T, U>(value: Expression<T>, fallback: Expression<U>): Expression<T | U> {
+      return expression({ _tag: "Call", name: "IFNA", args: [value.ast, fallback.ast] });
+    },
+    ifs<T extends ScalarValue>(
+      ...pairs: readonly [
+        Expression<boolean>,
+        Expression<T>,
+        ...(Expression<boolean> | Expression<T>)[],
+      ]
+    ): Expression<T> {
+      return expression({ _tag: "Call", name: "IFS", args: pairs.map((arg) => arg.ast) });
+    },
+    switch<K extends ScalarValue, V extends ScalarValue>(
+      value: Expression<K>,
+      ...branches: readonly [Expression<K>, Expression<V>, ...(Expression<K> | Expression<V>)[]]
+    ): Expression<V> {
+      return expression({
+        _tag: "Call",
+        name: "SWITCH",
+        args: [value.ast, ...branches.map((arg) => arg.ast)],
+      });
     },
     choose<const Choices extends readonly [Expression<ScalarValue>, ...Expression<ScalarValue>[]]>(
       index: Expression<number>,
@@ -1227,6 +1518,48 @@ export function typedFormula<
         name: "ROUND",
         args: digits ? [value.ast, digits.ast] : [value.ast],
       }),
+    roundUp: (value: Expression<number>, digits?: Expression<number>): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "ROUNDUP",
+        args: digits ? [value.ast, digits.ast] : [value.ast],
+      }),
+    roundDown: (value: Expression<number>, digits?: Expression<number>): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "ROUNDDOWN",
+        args: digits ? [value.ast, digits.ast] : [value.ast],
+      }),
+    floor: (
+      value: Expression<number>,
+      significance?: Expression<number>,
+      mode?: Expression<number>,
+    ): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "FLOOR",
+        args: mode
+          ? [value.ast, significance ? significance.ast : { _tag: "Missing" }, mode.ast]
+          : significance
+            ? [value.ast, significance.ast]
+            : [value.ast],
+      }),
+    ceiling: (
+      value: Expression<number>,
+      significance?: Expression<number>,
+      mode?: Expression<number>,
+    ): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "CEILING",
+        args: mode
+          ? [value.ast, significance ? significance.ast : { _tag: "Missing" }, mode.ast]
+          : significance
+            ? [value.ast, significance.ast]
+            : [value.ast],
+      }),
+    sign: (value: Expression<number>): Expression<number> =>
+      expression({ _tag: "Call", name: "SIGN", args: [value.ast] }),
     trunc: (value: Expression<number>, digits?: Expression<number>): Expression<number> =>
       expression({
         _tag: "Call",
@@ -1272,6 +1605,24 @@ export function typedFormula<
         name: "PRODUCT",
         args: [first.ast, ...rest.map((arg) => arg.ast)],
       }),
+    median: (
+      first: Expression<number> | Expression<readonly number[]>,
+      ...rest: readonly (Expression<number> | Expression<readonly number[]>)[]
+    ): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "MEDIAN",
+        args: [first.ast, ...rest.map((arg) => arg.ast)],
+      }),
+    concatenate: (
+      first: Expression<string>,
+      ...rest: readonly Expression<string>[]
+    ): Expression<string> =>
+      expression({
+        _tag: "Call",
+        name: "CONCATENATE",
+        args: [first.ast, ...rest.map((arg) => arg.ast)],
+      }),
     len: (value: Expression<string>): Expression<number> =>
       expression({ _tag: "Call", name: "LEN", args: [value.ast] }),
     lower: (value: Expression<string>): Expression<string> =>
@@ -1310,6 +1661,24 @@ export function typedFormula<
         name: "FIND",
         args: start ? [needle.ast, haystack.ast, start.ast] : [needle.ast, haystack.ast],
       }),
+    search: (
+      needle: Expression<string>,
+      haystack: Expression<string>,
+      start?: Expression<number>,
+    ): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "SEARCH",
+        args: start ? [needle.ast, haystack.ast, start.ast] : [needle.ast, haystack.ast],
+      }),
+    formatText: (value: Expression<number>, format: Expression<string>): Expression<string> =>
+      expression({ _tag: "Call", name: "TEXT", args: [value.ast, format.ast] }),
+    edate: (startDate: Expression<number>, months: Expression<number>): Expression<number> =>
+      expression({ _tag: "Call", name: "EDATE", args: [startDate.ast, months.ast] }),
+    eomonth: (startDate: Expression<number>, months: Expression<number>): Expression<number> =>
+      expression({ _tag: "Call", name: "EOMONTH", args: [startDate.ast, months.ast] }),
+    days: (endDate: Expression<number>, startDate: Expression<number>): Expression<number> =>
+      expression({ _tag: "Call", name: "DAYS", args: [endDate.ast, startDate.ast] }),
     substitute: (
       source: Expression<string>,
       oldText: Expression<string>,
@@ -1373,6 +1742,58 @@ export function typedFormula<
       expression({ _tag: "Call", name: "COUNTIF", args: [range.ast, criterion.ast] }),
     sumIf,
     averageIf,
+    sumIfs: (
+      sumRange: Expression<readonly number[]>,
+      criteriaRange: Expression<readonly ScalarValue[]>,
+      criterion: Expression<ScalarValue>,
+      ...more: readonly (Expression<readonly ScalarValue[]> | Expression<ScalarValue>)[]
+    ): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "SUMIFS",
+        args: [sumRange.ast, criteriaRange.ast, criterion.ast, ...more.map((arg) => arg.ast)],
+      }),
+    countIfs: (
+      criteriaRange: Expression<readonly ScalarValue[]>,
+      criterion: Expression<ScalarValue>,
+      ...more: readonly (Expression<readonly ScalarValue[]> | Expression<ScalarValue>)[]
+    ): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "COUNTIFS",
+        args: [criteriaRange.ast, criterion.ast, ...more.map((arg) => arg.ast)],
+      }),
+    averageIfs: (
+      averageRange: Expression<readonly number[]>,
+      criteriaRange: Expression<readonly ScalarValue[]>,
+      criterion: Expression<ScalarValue>,
+      ...more: readonly (Expression<readonly ScalarValue[]> | Expression<ScalarValue>)[]
+    ): Expression<number> =>
+      expression({
+        _tag: "Call",
+        name: "AVERAGEIFS",
+        args: [averageRange.ast, criteriaRange.ast, criterion.ast, ...more.map((arg) => arg.ast)],
+      }),
+    xlookup: <R extends ScalarValue>(
+      lookup: Expression<ScalarValue>,
+      lookupRange: Expression<readonly ScalarValue[]>,
+      returnRange: Expression<readonly R[]>,
+      ifNotFound?: Expression<R>,
+      matchMode?: Expression<number>,
+      searchMode?: Expression<number>,
+    ): Expression<R> => {
+      const args: Ast[] = [lookup.ast, lookupRange.ast, returnRange.ast];
+      if (ifNotFound !== undefined || matchMode !== undefined || searchMode !== undefined) {
+        args.push(ifNotFound ? ifNotFound.ast : { _tag: "Missing" });
+      }
+      if (matchMode !== undefined || searchMode !== undefined) {
+        args.push(matchMode ? matchMode.ast : { _tag: "Missing" });
+      }
+      if (searchMode !== undefined) {
+        args.push(searchMode.ast);
+      }
+      return expression({ _tag: "Call", name: "XLOOKUP", args });
+    },
     match: (
       lookup: Expression<ScalarValue>,
       lookupRange: Expression<readonly ScalarValue[]>,
