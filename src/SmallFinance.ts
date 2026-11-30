@@ -3,6 +3,9 @@ import { numberSequence } from "./NumberSequence.js";
 import type { Scalar, Value } from "./Value.js";
 import { error, isError, number, scalar, toNumber } from "./Value.js";
 
+function cleanNumber(value: number): Scalar {
+  return number(value === 0 ? 0 : value);
+}
 function parameters(args: readonly Value[], min: number, max: number): number[] | Scalar {
   if (args.length < min || args.length > max) return error("#VALUE!");
   const values: number[] = [];
@@ -21,21 +24,59 @@ function cashflow(
   fv: number,
   type: number,
 ): number {
-  const compound = (1 + rate) ** nper;
-  const annuity = rate === 0 ? nper : (compound - 1) / rate;
+  if (rate === 0) return pv + payment * nper + fv;
+  const compoundMinus1 = Math.expm1(nper * Math.log1p(rate));
+  const compound = compoundMinus1 + 1;
+  const annuity = compoundMinus1 / rate;
   return pv * compound + payment * (1 + rate * type) * annuity + fv;
 }
-function solve(fn: (rate: number) => number, guess: number): Scalar {
+function cashflowDerivative(
+  rate: number,
+  nper: number,
+  payment: number,
+  pv: number,
+  type: number,
+): number {
+  if (Math.abs(rate) < 1e-8) {
+    const d0 = pv * nper + payment * nper * (type + (nper - 1) / 2);
+    const d1 = pv * nper * (nper - 1) + payment * nper * (nper - 1) * (type + (nper - 2) / 3);
+    return d0 + d1 * rate;
+  }
+  const compoundMinus1 = Math.expm1(nper * Math.log1p(rate));
+  const compound = compoundMinus1 + 1;
+  const dCompound = (nper * compound) / (1 + rate);
+  const annuity = compoundMinus1 / rate;
+  const dAnnuity = (dCompound - annuity) / rate;
+  return pv * dCompound + payment * (type * annuity + (1 + rate * type) * dAnnuity);
+}
+function solve(
+  fn: (rate: number) => number,
+  derivativeFn: (rate: number) => number,
+  guess: number,
+  scale: number,
+): Scalar {
+  if (!Number.isFinite(guess) || guess <= -1) return error("#NUM!");
+  const magnitude = Math.max(scale, 1e-300);
+  const tol = magnitude * 1e-12;
   let rate = guess;
   for (let i = 0; i < 100; i++) {
     const value = fn(rate);
-    if (!Number.isFinite(value)) break;
-    if (Math.abs(value) < 1e-9) return number(rate);
-    const h = Math.max(1e-7, Math.abs(rate) * 1e-6);
-    const derivative = (fn(rate + h) - fn(rate - h)) / (2 * h);
-    if (!Number.isFinite(derivative) || Math.abs(derivative) < 1e-12) break;
-    const next = rate - value / derivative;
-    if (!Number.isFinite(next) || next <= -1) break;
+    if (!Number.isFinite(value)) return error("#NUM!");
+    if (Math.abs(value) <= tol) return cleanNumber(rate);
+    const derivative = derivativeFn(rate);
+    if (!Number.isFinite(derivative) || Math.abs(derivative) <= tol * 1e-4) return error("#NUM!");
+    let next = rate - value / derivative;
+    if (!Number.isFinite(next)) return error("#NUM!");
+    if (next <= -1) {
+      next = (rate - 1) / 2;
+      if (next <= -1 || next === rate) return error("#NUM!");
+    }
+    if (
+      Math.abs(next - rate) <= 1e-12 * Math.max(1, Math.abs(next)) &&
+      Math.abs(fn(next)) <= magnitude * 1e-7
+    ) {
+      return cleanNumber(next);
+    }
     rate = next;
   }
   return error("#NUM!");
@@ -61,7 +102,8 @@ function evaluateFinance(
     if (isError(rate)) return rate;
     const values = numberSequence(args.slice(1), referenceArguments.slice(1), "propagate");
     if (Either.isLeft(values)) return values.left;
-    return number(
+    if (rate.value === -1 && values.right.length > 0) return error("#DIV/0!");
+    return cleanNumber(
       values.right.reduce((sum, value, index) => sum + value / (1 + rate.value) ** (index + 1), 0),
     );
   }
@@ -69,13 +111,23 @@ function evaluateFinance(
     if (args.length < 1 || args.length > 2) return error("#VALUE!");
     const values = numberSequence(args.slice(0, 1), referenceArguments.slice(0, 1), "propagate");
     if (Either.isLeft(values)) return values.left;
+    const guess = args[1] !== undefined ? toNumber(scalar(args[1])) : number(0.1);
+    if (isError(guess)) return guess;
     if (!values.right.some((value) => value > 0) || !values.right.some((value) => value < 0))
       return error("#NUM!");
-    const guess = args[1] ? toNumber(scalar(args[1])) : number(0.1);
-    if (isError(guess)) return guess;
+    const firstNonZero = values.right.findIndex((value) => value !== 0);
+    const flows = firstNonZero > 0 ? values.right.slice(firstNonZero) : values.right;
+    const scale = flows.reduce((sum, value) => sum + Math.abs(value), 0);
     return solve(
-      (rate) => values.right.reduce((sum, value, index) => sum + value / (1 + rate) ** index, 0),
+      (rate) => flows.reduce((sum, value, index) => sum + value / (1 + rate) ** index, 0),
+      (rate) =>
+        flows.reduce(
+          (sum, value, index) =>
+            index === 0 ? sum : sum - (index * value) / (1 + rate) ** (index + 1),
+          0,
+        ),
       guess.value,
+      scale,
     );
   }
   if (["SLN", "SYD", "DDB"].includes(name)) {
@@ -86,25 +138,24 @@ function evaluateFinance(
     );
     if (!Array.isArray(values)) return values as Scalar;
     const [cost, salvage, life, period] = values;
-    if (
-      life! <= 0 ||
-      salvage! < 0 ||
-      salvage! > cost! ||
-      (values.length >= 4 && (period! < 1 || period! > life!))
-    )
-      return error("#NUM!");
-    if (name === "SLN") return number((cost! - salvage!) / life!);
+    if (life! <= 0) return error("#NUM!");
+    if (name === "SLN") return cleanNumber((cost! - salvage!) / life!);
+    if (period! < 1 || period! > life!) return error("#NUM!");
     if (name === "SYD")
-      return number(((cost! - salvage!) * (life! + 1 - period!) * 2) / ((life! + 1) * life!));
+      return cleanNumber(((cost! - salvage!) * (life! + 1 - period!) * 2) / ((life! + 1) * life!));
     const factor = values[4] ?? 2;
-    if (factor <= 0) return error("#NUM!");
-    let book = cost!;
-    let depreciation = 0;
-    for (let i = 1; i <= Math.trunc(period!); i++) {
-      depreciation = Math.max(0, Math.min((book * factor) / life!, book - salvage!));
-      book -= depreciation;
+    if (cost! < 0 || salvage! < 0 || salvage! > cost! || factor <= 0) return error("#NUM!");
+    let rate = factor / life!;
+    let oldValue: number;
+    if (rate >= 1) {
+      rate = 1;
+      oldValue = period! === 1 ? cost! : 0;
+    } else {
+      oldValue = cost! * (1 - rate) ** (period! - 1);
     }
-    return number(depreciation);
+    const newValue = cost! * (1 - rate) ** period!;
+    const depreciation = newValue < salvage! ? oldValue - salvage! : oldValue - newValue;
+    return cleanNumber(Math.max(0, depreciation));
   }
   if (["FV", "NPER", "PMT", "PV", "RATE"].includes(name)) {
     const values = parameters(args, 3, name === "RATE" ? 6 : 5);
@@ -115,20 +166,58 @@ function evaluateFinance(
     if (type !== 0 && type !== 1) return error("#NUM!");
     if (name === "RATE") {
       if (a! <= 0) return error("#NUM!");
-      return solve((rate) => cashflow(rate, a!, b!, c!, fourth, type), values[5] ?? 0.1);
+      const guess = values[5] ?? 0.1;
+      if (!Number.isFinite(guess) || guess <= -1) return error("#NUM!");
+      if (b === 0) {
+        if (c === 0 && fourth === 0) return cleanNumber(guess);
+        if (c === 0 || fourth === 0) return error("#NUM!");
+        const ratio = -fourth / c!;
+        if (ratio <= 0) return error("#NUM!");
+        const solved = ratio ** (1 / a!) - 1;
+        return solved > -1 ? cleanNumber(solved) : error("#NUM!");
+      }
+      const scale = Math.max(Math.abs(c!), Math.abs(fourth), Math.abs(b!) * a!);
+      return solve(
+        (rate) => cashflow(rate, a!, b!, c!, fourth, type),
+        (rate) => cashflowDerivative(rate, a!, b!, c!, type),
+        guess,
+        scale,
+      );
     }
     if (name === "NPER") {
-      if (a === 0) return b === 0 ? error("#DIV/0!") : number(-(c! + fourth) / b!);
+      if (a === 0) return b === 0 ? error("#DIV/0!") : cleanNumber(-(c! + fourth) / b!);
+      if (a! <= -1) return error("#NUM!");
       const payment = (b! * (1 + a! * type)) / a!;
-      const ratio = (payment - fourth) / (c! + payment);
-      return ratio > 0 && a! > -1 ? number(Math.log(ratio) / Math.log(1 + a!)) : error("#NUM!");
+      const denom = c! + payment;
+      const ratio = (payment - fourth) / denom;
+      if (!(ratio > 0) || !Number.isFinite(ratio)) return error("#NUM!");
+      return cleanNumber(Math.log1p(-(c! + fourth) / denom) / Math.log1p(a!));
     }
-    const compound = (1 + a!) ** b!;
-    const annuity = a === 0 ? b! : (compound - 1) / a!;
-    if (name === "FV") return number(-(c! * (1 + a! * type) * annuity + fourth * compound));
-    if (name === "PV") return number(-(c! * (1 + a! * type) * annuity + fourth) / compound);
+    let compound: number;
+    let annuity: number;
+    if (a === 0) {
+      compound = 1;
+      annuity = b!;
+    } else if (a! > -1) {
+      const compoundMinus1 = Math.expm1(b! * Math.log1p(a!));
+      compound = compoundMinus1 + 1;
+      annuity = compoundMinus1 / a!;
+    } else {
+      compound = (1 + a!) ** b!;
+      annuity = (compound - 1) / a!;
+    }
+    if (name === "FV") return cleanNumber(-(c! * (1 + a! * type) * annuity + fourth * compound));
+    if (name === "PV") {
+      if (compound === Number.POSITIVE_INFINITY && a! > 0 && b! > 0) {
+        return cleanNumber(-(c! * (1 + a! * type)) / a!);
+      }
+      return cleanNumber(-(c! * (1 + a! * type) * annuity + fourth) / compound);
+    }
     if (b! <= 0) return error("#NUM!");
-    return number(-(c! * compound + fourth) / ((1 + a! * type) * annuity));
+    if (compound === Number.POSITIVE_INFINITY && a! > 0) {
+      return cleanNumber(-(c! * a!) / (1 + a! * type));
+    }
+    return cleanNumber(-(c! * compound + fourth) / ((1 + a! * type) * annuity));
   }
   return error("#NAME?");
 }
