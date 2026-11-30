@@ -1,5 +1,5 @@
 import { Option } from "effect";
-import { matchesCriterion } from "./Criterion.js";
+import { type CriterionOptions, matchesCriterion } from "./Criterion.js";
 import { average, dispersion } from "./Statistics.js";
 import type { Scalar, Value } from "./Value.js";
 import { error, isError, number, scalar } from "./Value.js";
@@ -40,10 +40,20 @@ const names = new Set([
   "DVAR",
   "DVARP",
 ]);
-export function smallDatabase(name: string, args: readonly Value[]): Option.Option<Value> {
-  return names.has(name) ? Option.some(evaluateDatabase(name, args)) : Option.none();
+export function smallDatabase(
+  name: string,
+  args: readonly Value[],
+  criterionOptions?: CriterionOptions,
+): Option.Option<Value> {
+  return names.has(name)
+    ? Option.some(evaluateDatabase(name, args, criterionOptions))
+    : Option.none();
 }
-function evaluateDatabase(name: string, args: readonly Value[]): Value {
+function evaluateDatabase(
+  name: string,
+  args: readonly Value[],
+  criterionOptions?: CriterionOptions,
+): Value {
   if (args.length !== 3) return error("#VALUE!");
   const databaseArg = args[0]!;
   const criteriaArg = args[2]!;
@@ -82,7 +92,7 @@ function evaluateDatabase(name: string, args: readonly Value[]): Value {
           condition.every(
             (criterion, index) =>
               criterion._tag === "Blank" ||
-              matchesCriterion(row[criteriaColumns[index]!]!, criterion),
+              matchesCriterion(row[criteriaColumns[index]!]!, criterion, criterionOptions),
           ),
         ),
     );
