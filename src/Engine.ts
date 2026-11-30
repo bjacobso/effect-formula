@@ -1,5 +1,12 @@
 import { Context, Data, Effect, Either, Layer, Option, pipe } from "effect";
-import { addressKey, columnLetters, type GridBounds, parseAddress, sameSheet } from "./Address.js";
+import {
+  addressKey,
+  columnLetters,
+  type GridBounds,
+  parseAddress,
+  sameSheet,
+  sheetSpan,
+} from "./Address.js";
 import { matchesCriterion } from "./Criterion.js";
 import type { FunctionSignature } from "./FunctionSignature.js";
 import { numberSequence } from "./NumberSequence.js";
@@ -83,22 +90,20 @@ export interface EvalOptions extends DateOptions {
   readonly maxSteps?: number;
   readonly maxRangeCells?: number;
   readonly grid?: GridBounds;
+  readonly sheetOrder?: ReadonlyArray<string>;
 }
 export function rangeKeys(
   start: string,
   end: string,
   max = 10000,
   grid?: GridBounds,
+  sheetOrder?: ReadonlyArray<string>,
 ): Option.Option<readonly (readonly string[])[]> {
   const a = parseAddress(start);
   const b = parseAddress(end);
-  if (
-    Option.isNone(a) ||
-    Option.isNone(b) ||
-    a.value.kind !== b.value.kind ||
-    !sameSheet(a.value, b.value)
-  )
-    return Option.none();
+  if (Option.isNone(a) || Option.isNone(b) || a.value.kind !== b.value.kind) return Option.none();
+  const sheets = sheetSpan(a.value, b.value, sheetOrder);
+  if (Option.isNone(sheets)) return Option.none();
   if (
     grid &&
     (!Number.isSafeInteger(grid.rows) ||
@@ -116,19 +121,24 @@ export function rangeKeys(
   const width = lastColumn - firstColumn + 1;
   const height = lastRow - firstRow + 1;
   if (grid && (lastColumn > grid.columns || lastRow > grid.rows)) return Option.none();
+  const planeCells = width * height;
+  const totalCells = planeCells * sheets.value.length;
   if (
     !Number.isSafeInteger(max) ||
     max < 1 ||
-    !Number.isSafeInteger(width * height) ||
-    width * height > max
+    !Number.isSafeInteger(planeCells) ||
+    !Number.isSafeInteger(totalCells) ||
+    totalCells > max
   )
     return Option.none();
   const rows: string[][] = [];
-  for (let row = firstRow; row <= lastRow; row++) {
-    const keys: string[] = [];
-    for (let col = firstColumn; col <= lastColumn; col++)
-      keys.push(addressKey("cell", `${columnLetters(col)}${row}`, a.value.sheet));
-    rows.push(keys);
+  for (const sheet of sheets.value) {
+    for (let row = firstRow; row <= lastRow; row++) {
+      const keys: string[] = [];
+      for (let col = firstColumn; col <= lastColumn; col++)
+        keys.push(addressKey("cell", `${columnLetters(col)}${row}`, sheet));
+      rows.push(keys);
+    }
   }
   return Option.some(rows);
 }
@@ -136,12 +146,15 @@ export function referenceKeys(
   node: Ast,
   max = 10000,
   grid?: GridBounds,
+  sheetOrder?: ReadonlyArray<string>,
 ): Option.Option<readonly (readonly string[])[]> {
   if (node._tag === "Reference")
     return Option.isSome(parseAddress(node.key)) && node.key.startsWith("cell:")
       ? Option.some([[node.key]])
       : Option.none();
-  return node._tag === "Range" ? rangeKeys(node.start, node.end, max, grid) : Option.none();
+  return node._tag === "Range"
+    ? rangeKeys(node.start, node.end, max, grid, sheetOrder)
+    : Option.none();
 }
 /** Expand a result reference from its top-left cell to the criteria range geometry. */
 export function offsetReferenceKeys(
@@ -149,8 +162,15 @@ export function offsetReferenceKeys(
   result: Ast,
   max = 10000,
   grid?: GridBounds,
+  sheetOrder?: ReadonlyArray<string>,
 ): Option.Option<readonly (readonly string[])[]> {
-  const shape = referenceKeys(source, max, grid);
+  if (source._tag === "Range") {
+    const start = parseAddress(source.start);
+    const end = parseAddress(source.end);
+    if (Option.isNone(start) || Option.isNone(end) || !sameSheet(start.value, end.value))
+      return Option.none();
+  }
+  const shape = referenceKeys(source, max, grid, sheetOrder);
   const topLeft =
     result._tag === "Reference"
       ? parseAddress(result.key)
@@ -162,7 +182,8 @@ export function offsetReferenceKeys(
   const position = { ...topLeft.value };
   if (result._tag === "Range") {
     const end = parseAddress(result.end);
-    if (Option.isNone(end) || end.value.kind !== "cell") return Option.none();
+    if (Option.isNone(end) || end.value.kind !== "cell" || !sameSheet(topLeft.value, end.value))
+      return Option.none();
     position.column = Math.min(position.column, end.value.column);
     position.row = Math.min(position.row, end.value.row);
   }
@@ -600,6 +621,7 @@ export function evaluateWithServices<E, R, ER, RR>(
               node.end,
               options.maxRangeCells ?? 10000,
               options.grid,
+              options.sheetOrder,
             );
             if (Option.isNone(keys)) return error("#REF!");
             const rows: Scalar[][] = [];
@@ -619,8 +641,18 @@ export function evaluateWithServices<E, R, ER, RR>(
           }
           case "Binary":
             if (node.operator === "!") {
-              const left = referenceKeys(node.left, options.maxRangeCells ?? 10000, options.grid);
-              const right = referenceKeys(node.right, options.maxRangeCells ?? 10000, options.grid);
+              const left = referenceKeys(
+                node.left,
+                options.maxRangeCells ?? 10000,
+                options.grid,
+                options.sheetOrder,
+              );
+              const right = referenceKeys(
+                node.right,
+                options.maxRangeCells ?? 10000,
+                options.grid,
+                options.sheetOrder,
+              );
               if (Option.isNone(left) || Option.isNone(right)) return error("#VALUE!");
               const rightKeys = new Set(right.value.flat());
               const common = left.value
@@ -658,6 +690,7 @@ export function evaluateWithServices<E, R, ER, RR>(
                 source,
                 options.maxRangeCells ?? 10000,
                 options.grid,
+                options.sheetOrder,
               );
               if (Option.isNone(sourceKeys) || !sourceKeys.value[0]?.length) return error("#REF!");
               const criterion = scalar(yield* visit(node.args[1]!));
@@ -671,6 +704,7 @@ export function evaluateWithServices<E, R, ER, RR>(
                   result,
                   options.maxRangeCells ?? 10000,
                   options.grid,
+                  options.sheetOrder,
                 );
                 if (Option.isNone(offset)) return error("#REF!");
                 resultKeys = offset.value;

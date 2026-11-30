@@ -10,6 +10,7 @@ export class FormulaAnalysisError extends Data.TaggedError("FormulaAnalysisError
 export interface FormulaAnalysisOptions {
   readonly maxRangeCells?: number;
   readonly grid?: GridBounds;
+  readonly sheetOrder?: ReadonlyArray<string>;
 }
 
 /** Collect canonical keys used by a formula, expanding ranges into individual cells. */
@@ -31,6 +32,7 @@ export const formulaInputs = (
               node.end,
               options.maxRangeCells ?? 10000,
               options.grid,
+              options.sheetOrder,
             );
             if (Option.isNone(cells))
               return yield* Effect.fail(
@@ -59,6 +61,7 @@ export const formulaInputs = (
                 node.args[2],
                 options.maxRangeCells ?? 10000,
                 options.grid,
+                options.sheetOrder,
               );
               if (Option.isSome(offset))
                 for (const row of offset.value) for (const key of row) keys.add(key);

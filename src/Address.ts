@@ -64,3 +64,18 @@ export function parseAddress(key: string): Option.Option<Address> {
 export function sameSheet(left: Address, right: Address): boolean {
   return Option.getOrNull(left.sheet) === Option.getOrNull(right.sheet);
 }
+export function sheetSpan(
+  left: Address,
+  right: Address,
+  sheetOrder?: ReadonlyArray<string>,
+): Option.Option<readonly Option.Option<string>[]> {
+  if (sameSheet(left, right)) return Option.some([left.sheet]);
+  if (Option.isNone(left.sheet) || Option.isNone(right.sheet) || !sheetOrder?.length)
+    return Option.none();
+  const start = sheetOrder.indexOf(left.sheet.value);
+  const end = sheetOrder.indexOf(right.sheet.value);
+  if (start < 0 || end < 0) return Option.none();
+  const first = Math.min(start, end);
+  const last = Math.max(start, end);
+  return Option.some(sheetOrder.slice(first, last + 1).map(Option.some));
+}

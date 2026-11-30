@@ -22,7 +22,12 @@ export type Ast = {
   | { readonly _tag: "Missing" }
   | { readonly _tag: "Literal"; readonly value: Scalar }
   | { readonly _tag: "Reference"; readonly key: string }
-  | { readonly _tag: "Range"; readonly start: string; readonly end: string }
+  | {
+      readonly _tag: "Range";
+      readonly start: string;
+      readonly end: string;
+      readonly endSheet?: string;
+    }
   | { readonly _tag: "Unary"; readonly operator: "+" | "-" | "%"; readonly value: Ast }
   | { readonly _tag: "Binary"; readonly operator: string; readonly left: Ast; readonly right: Ast }
   | { readonly _tag: "Call"; readonly name: string; readonly args: readonly Ast[] }
@@ -37,6 +42,7 @@ interface Token {
     | "string"
     | "error"
     | "word"
+    | "quotedName"
     | "field"
     | "odfReference"
     | "symbol"
@@ -46,12 +52,43 @@ interface Token {
   readonly end: number;
 }
 const cellPattern = /^\$?[A-Z]+\$?[1-9][0-9]*$/i;
+const shortCellPattern = /^\$?[A-Z]{1,3}\$?[1-9][0-9]*$/i;
+const columnPattern = /^\$?[A-Z]+$/i;
+const rowPattern = /^[1-9][0-9]*$/;
+const externalIriPattern = /^'(?:[^']|'')+'#/;
+function splitUnquoted(value: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let quoted = false;
+  let startIndex = 0;
+  for (let index = 0; index < value.length; index++) {
+    if (value[index] === "'") {
+      if (quoted && value[index + 1] === "'") {
+        index++;
+        continue;
+      }
+      quoted = !quoted;
+    } else if (value[index] === delimiter && !quoted) {
+      parts.push(value.slice(startIndex, index));
+      startIndex = index + 1;
+    }
+  }
+  parts.push(value.slice(startIndex));
+  return parts;
+}
 function odfAddress(part: string, localSheet: Option.Option<string>, offset: number): string {
+  if (externalIriPattern.test(part))
+    throw new ParseError({ message: "External IRI references are not supported", offset });
   const match = /^(.*)\.(\$?[A-Z]+\$?[1-9][0-9]*|\$?[A-Z]+|\$?[1-9][0-9]*)$/.exec(part);
   if (!match) throw new ParseError({ message: "Invalid OpenFormula reference", offset });
   const locator = match[1]!;
   let sheet = localSheet;
   if (locator) {
+    const segments = splitUnquoted(locator, ".");
+    if (segments.length > 1) {
+      if (segments.slice(1).every((segment) => segment.length > 0))
+        throw new ParseError({ message: "Subtable locators are not supported", offset });
+      throw new ParseError({ message: "Invalid OpenFormula reference", offset });
+    }
     const raw = locator.startsWith("$") ? locator.slice(1) : locator;
     if (raw.startsWith("'")) {
       if (!/^'(?:[^']|'')+'$/.test(raw))
@@ -72,22 +109,7 @@ function odfAddress(part: string, localSheet: Option.Option<string>, offset: num
 }
 function odfReference(value: string, localSheet: Option.Option<string>, offset: number): Ast {
   if (value === "#REF!") return { _tag: "Literal", value: error("#REF!") };
-  const parts: string[] = [];
-  let quoted = false;
-  let startIndex = 0;
-  for (let index = 0; index < value.length; index++) {
-    if (value[index] === "'") {
-      if (quoted && value[index + 1] === "'") {
-        index++;
-        continue;
-      }
-      quoted = !quoted;
-    } else if (value[index] === ":" && !quoted) {
-      parts.push(value.slice(startIndex, index));
-      startIndex = index + 1;
-    }
-  }
-  parts.push(value.slice(startIndex));
+  const parts = splitUnquoted(value, ":");
   if (parts.length > 2) throw new ParseError({ message: "Invalid OpenFormula range", offset });
   const start = odfAddress(parts[0]!, localSheet, offset);
   if (parts.length === 1) {
@@ -102,13 +124,14 @@ function odfReference(value: string, localSheet: Option.Option<string>, offset: 
   const end = odfAddress(parts[1]!, inheritedSheet, offset);
   const a = parseAddress(start);
   const b = parseAddress(end);
-  if (
-    Option.isNone(a) ||
-    Option.isNone(b) ||
-    a.value.kind !== b.value.kind ||
-    !sameSheet(a.value, b.value)
-  )
-    throw new ParseError({ message: "Range endpoints must have the same kind and sheet", offset });
+  if (Option.isNone(a) || Option.isNone(b) || a.value.kind !== b.value.kind)
+    throw new ParseError({ message: "Range endpoints must have the same kind", offset });
+  if (!sameSheet(a.value, b.value)) {
+    const endSheet = Option.getOrUndefined(b.value.sheet);
+    return endSheet !== undefined
+      ? { _tag: "Range", start, end, endSheet }
+      : { _tag: "Range", start, end };
+  }
   return { _tag: "Range", start, end };
 }
 function lex(source: string): Token[] {
@@ -154,6 +177,28 @@ function lex(source: string): Token[] {
       tokens.push({ kind: "string", value, offset, end: i });
       continue;
     }
+    if (source[i] === "'") {
+      i++;
+      let value = "";
+      let closed = false;
+      while (i < source.length) {
+        if (source[i] === "'") {
+          if (source[i + 1] === "'") {
+            value += "'";
+            i += 2;
+            continue;
+          }
+          i++;
+          closed = true;
+          break;
+        }
+        value += source[i++];
+      }
+      if (!closed) throw new ParseError({ message: "Unclosed quoted sheet name", offset });
+      if (!value) throw new ParseError({ message: "Invalid sheet name", offset });
+      tokens.push({ kind: "quotedName", value, offset, end: i });
+      continue;
+    }
     if (source[i] === "[") {
       let end = i + 1;
       let quoted = false;
@@ -170,7 +215,11 @@ function lex(source: string): Token[] {
       if (end === source.length)
         throw new ParseError({ message: "Unclosed field reference", offset });
       const value = source.slice(i + 1, end);
-      if (/\.(?:\$?[A-Z][A-Z0-9$]*|\$?[0-9]+)(?::|$)/.test(value) || value === "#REF!") {
+      if (
+        /\.(?:\$?[A-Z][A-Z0-9$]*|\$?[0-9]+)(?::|$)/.test(value) ||
+        value === "#REF!" ||
+        splitUnquoted(value, ":").some((part) => externalIriPattern.test(part))
+      ) {
         i = end + 1;
         tokens.push({ kind: "odfReference", value, offset, end: i });
         continue;
@@ -296,6 +345,136 @@ class Reader {
     this.depth--;
     return left;
   }
+  excelSheetReference(start: number): Ast | undefined {
+    const token = this.current;
+    const next = this.tokens[this.index + 1];
+    const next2 = this.tokens[this.index + 2];
+    const next3 = this.tokens[this.index + 3];
+    let startSheet: string;
+    let endSheet: string | undefined;
+    if (token.kind === "quotedName") {
+      if (
+        next?.value === ":" &&
+        (next2?.kind === "quotedName" || next2?.kind === "word") &&
+        next3?.value === "!"
+      ) {
+        startSheet = token.value;
+        endSheet = next2.value;
+        this.index += 4;
+      } else if (next?.value === "!") {
+        if (token.value.includes(":")) {
+          const parts = token.value.split(":");
+          if (parts.length !== 2 || !parts[0] || !parts[1]) this.fail("Invalid sheet name");
+          startSheet = parts[0];
+          endSheet = parts[1];
+        } else {
+          startSheet = token.value;
+        }
+        this.index += 2;
+      } else {
+        this.fail("Expected ! after quoted sheet name");
+      }
+    } else if (token.kind === "word") {
+      const upper = token.value.toUpperCase();
+      if (upper === "TRUE" || upper === "FALSE") return undefined;
+      if (
+        next?.value === ":" &&
+        (next2?.kind === "word" || next2?.kind === "quotedName") &&
+        next3?.value === "!"
+      ) {
+        if (
+          this.dialect !== "excel" &&
+          (shortCellPattern.test(token.value) ||
+            (next2.kind === "word" && shortCellPattern.test(next2.value)))
+        )
+          return undefined;
+        startSheet = token.value;
+        endSheet = next2.value;
+        this.index += 4;
+      } else if (next?.value === "!") {
+        if (this.dialect !== "excel" && shortCellPattern.test(token.value)) return undefined;
+        startSheet = token.value;
+        this.index += 2;
+      } else {
+        return undefined;
+      }
+    } else {
+      return undefined;
+    }
+    const target = this.current;
+    const targetEndSheet = endSheet ?? startSheet;
+    const makeRange = (startKey: string, endKey: string): Ast => {
+      if (Option.isNone(parseAddress(startKey)) || Option.isNone(parseAddress(endKey)))
+        this.fail("Invalid address");
+      return this.span(
+        endSheet !== undefined && endSheet !== startSheet
+          ? { _tag: "Range", start: startKey, end: endKey, endSheet }
+          : { _tag: "Range", start: startKey, end: endKey },
+        start,
+        this.previousEnd,
+      );
+    };
+    if (target.kind === "word" && cellPattern.test(target.value)) {
+      this.index++;
+      const startAddress = target.value.replaceAll("$", "");
+      const startKey = addressKey("cell", startAddress, Option.some(startSheet));
+      if (this.take(":")) {
+        const endToken = this.current;
+        if (endToken.kind !== "word" || !cellPattern.test(endToken.value))
+          this.fail("Expected cell address");
+        this.index++;
+        const endKey = addressKey(
+          "cell",
+          endToken.value.replaceAll("$", ""),
+          Option.some(targetEndSheet),
+        );
+        return makeRange(startKey, endKey);
+      }
+      if (endSheet !== undefined && endSheet !== startSheet) {
+        const endKey = addressKey("cell", startAddress, Option.some(endSheet));
+        return makeRange(startKey, endKey);
+      }
+      if (Option.isNone(parseAddress(startKey))) this.fail("Invalid address");
+      return this.span({ _tag: "Reference", key: startKey }, start, this.previousEnd);
+    }
+    if (
+      target.kind === "word" &&
+      columnPattern.test(target.value) &&
+      this.tokens[this.index + 1]?.value === ":"
+    ) {
+      this.index += 2;
+      const endToken = this.current;
+      if (endToken.kind !== "word" || !columnPattern.test(endToken.value))
+        this.fail("Expected column address");
+      this.index++;
+      const startKey = addressKey(
+        "column",
+        target.value.replaceAll("$", ""),
+        Option.some(startSheet),
+      );
+      const endKey = addressKey(
+        "column",
+        endToken.value.replaceAll("$", ""),
+        Option.some(targetEndSheet),
+      );
+      return makeRange(startKey, endKey);
+    }
+    if (
+      target.kind === "number" &&
+      rowPattern.test(target.value) &&
+      this.tokens[this.index + 1]?.value === ":"
+    ) {
+      this.index += 2;
+      const endToken = this.current;
+      if (endToken.kind !== "number" || !rowPattern.test(endToken.value))
+        this.fail("Expected row address");
+      this.index++;
+      const startKey = addressKey("row", target.value, Option.some(startSheet));
+      const endKey = addressKey("row", endToken.value, Option.some(targetEndSheet));
+      return makeRange(startKey, endKey);
+    }
+    this.fail("Expected cell or range address after !");
+  }
   primary(): Ast {
     const token = this.current;
     const start = token.offset + this.sourceOffset;
@@ -318,6 +497,8 @@ class Reader {
       this.need(")");
       return this.span(value, start, this.previousEnd);
     }
+    const excelRef = this.excelSheetReference(start);
+    if (excelRef) return excelRef;
     this.index++;
     if (token.kind === "number") {
       const value = number(Number(token.value));
