@@ -1,5 +1,9 @@
-import { Effect, Option } from "effect";
-import { FormulaAnalysisError, type FormulaAnalysisOptions, formulaInputs } from "./Analysis.js";
+import { Effect } from "effect";
+import {
+  type FormulaAnalysisError,
+  type FormulaAnalysisOptions,
+  formulaInputs,
+} from "./Analysis.js";
 import type { FunctionRegistryService } from "./Engine.js";
 import type { Ast } from "./Parser.js";
 import {
@@ -23,58 +27,85 @@ export const analyzeFormulaGraph = (
 ): Effect.Effect<FormulaGraphAnalysis, FormulaAnalysisError> =>
   Effect.gen(function* () {
     const sources = new Map(formulas);
-    const declaredTypes = { ...inputTypes };
     const dependencies = new Map<string, readonly string[]>();
     for (const [key, ast] of sources) dependencies.set(key, yield* formulaInputs(ast, options));
 
-    const results = new Map<string, FormulaTypeAnalysis>();
-    const visiting = new Set<string>();
-    const cyclic = new Set<string>();
+    let nextIndex = 0;
+    const indices = new Map<string, number>();
+    const lowlinks = new Map<string, number>();
     const stack: string[] = [];
-    const cycles: string[][] = [];
-    const visit = (key: string): Effect.Effect<FormulaTypeAnalysis, FormulaAnalysisError> =>
-      Effect.gen(function* () {
-        const finished = Option.fromNullable(results.get(key));
-        if (Option.isSome(finished)) return finished.value;
-        if (visiting.has(key)) {
-          const members = stack.slice(stack.indexOf(key));
-          for (const member of members) cyclic.add(member);
-          cycles.push(members);
-          return { types: ["Error"], diagnostics: [] } satisfies FormulaTypeAnalysis;
-        }
-        visiting.add(key);
-        stack.push(key);
-        const resolved: Record<string, FormulaInputType> = { ...declaredTypes };
-        for (const dependency of dependencies.get(key) ?? [])
-          if (sources.has(dependency)) resolved[dependency] = (yield* visit(dependency)).types;
-        stack.pop();
-        visiting.delete(key);
+    const onStack = new Set<string>();
+    const components: string[][] = [];
 
-        const ast = Option.fromNullable(sources.get(key));
-        if (Option.isNone(ast))
-          return yield* Effect.fail(
-            new FormulaAnalysisError({ message: `Formula ${key} disappeared during analysis` }),
-          );
-        const result: FormulaTypeAnalysis = cyclic.has(key)
-          ? {
-              types: ["Error"],
-              diagnostics: [
-                {
-                  path: "root",
-                  severity: "definite",
-                  message: "Cyclic formula dependency",
-                  ...(ast.value.span ? { span: ast.value.span } : {}),
-                },
-              ],
-            }
-          : yield* analyzeFormulaTypes(
-              ast.value,
-              resolved,
-              registry ? { ...options, registry } : options,
-            );
-        results.set(key, result);
-        return result;
-      });
-    for (const key of sources.keys()) yield* visit(key);
+    const strongConnect = (key: string): void => {
+      const index = nextIndex++;
+      indices.set(key, index);
+      lowlinks.set(key, index);
+      stack.push(key);
+      onStack.add(key);
+
+      for (const dependency of dependencies.get(key) ?? []) {
+        if (!sources.has(dependency)) continue;
+        if (!indices.has(dependency)) {
+          strongConnect(dependency);
+          lowlinks.set(key, Math.min(lowlinks.get(key)!, lowlinks.get(dependency)!));
+        } else if (onStack.has(dependency)) {
+          lowlinks.set(key, Math.min(lowlinks.get(key)!, indices.get(dependency)!));
+        }
+      }
+
+      if (lowlinks.get(key) === index) {
+        const component: string[] = [];
+        while (stack.length > 0) {
+          const member = stack.pop()!;
+          onStack.delete(member);
+          component.push(member);
+          if (member === key) break;
+        }
+        component.reverse();
+        components.push(component);
+      }
+    };
+
+    for (const key of sources.keys()) if (!indices.has(key)) strongConnect(key);
+
+    const analysisOptions = registry ? { ...options, registry } : options;
+    const resolvedTypes: Record<string, FormulaInputType> = { ...inputTypes };
+    const results = new Map<string, FormulaTypeAnalysis>();
+    const cycles: string[][] = [];
+
+    for (const component of components) {
+      const isCycle =
+        component.length > 1 ||
+        (component.length === 1 && (dependencies.get(component[0]!) ?? []).includes(component[0]!));
+
+      if (isCycle) {
+        cycles.push(component);
+        for (const key of component) {
+          const ast = sources.get(key)!;
+          const result: FormulaTypeAnalysis = {
+            types: ["Error"],
+            diagnostics: [
+              {
+                path: "root",
+                severity: "definite",
+                message: "Cyclic formula dependency",
+                ...(ast.span ? { span: ast.span } : {}),
+              },
+            ],
+          };
+          results.set(key, result);
+          resolvedTypes[key] = result.types;
+        }
+        continue;
+      }
+
+      const key = component[0]!;
+      const ast = sources.get(key)!;
+      const result = yield* analyzeFormulaTypes(ast, resolvedTypes, analysisOptions);
+      results.set(key, result);
+      resolvedTypes[key] = result.types;
+    }
+
     return { formulas: results, dependencies, cycles };
   });
