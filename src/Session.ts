@@ -28,6 +28,11 @@ export interface FormulaSession<E = EvaluationFailure, R = never> {
   readonly update: (
     updates: readonly Update[],
   ) => Effect.Effect<Revision, ParseError | ResolutionFailure | EvaluationFailure | E, R>;
+  readonly recalculateVolatile: () => Effect.Effect<
+    Revision,
+    ResolutionFailure | EvaluationFailure | E,
+    R
+  >;
   readonly get: (key: string) => Effect.Effect<Value, ResolutionFailure | EvaluationFailure>;
   readonly snapshot: () => Effect.Effect<ReadonlyMap<string, Value>>;
 }
@@ -41,12 +46,35 @@ export interface SessionOptions extends ParseOptions, EvalOptions {
    * - `"supersede"`: interrupts any in-flight older update when a newer update arrives.
    */
   readonly cancellation?: CancellationPolicy;
+  /** Additional case-insensitive function names treated as volatile (beyond NOW, TODAY, RAND, RANDBETWEEN). */
+  readonly volatileFunctions?: ReadonlyArray<string>;
+  /** When true, every `update()` also recalculates volatile formulas and their transitive dependents. Defaults to `false`. */
+  readonly recalculateVolatileOnUpdate?: boolean;
 }
 interface SessionState {
   readonly inputs: ReadonlyMap<string, Value>;
   readonly formulas: ReadonlyMap<string, Ast>;
   readonly results: ReadonlyMap<string, Value>;
+  readonly volatile: ReadonlySet<string>;
   readonly revision: number;
+}
+const DEFAULT_VOLATILE_FUNCTIONS: ReadonlyArray<string> = ["NOW", "TODAY", "RAND", "RANDBETWEEN"];
+function isVolatileAst(ast: Ast, volatileFunctions: ReadonlySet<string>): boolean {
+  switch (ast._tag) {
+    case "Call":
+      return (
+        volatileFunctions.has(ast.name.toUpperCase()) ||
+        ast.args.some((arg) => isVolatileAst(arg, volatileFunctions))
+      );
+    case "Unary":
+      return isVolatileAst(ast.value, volatileFunctions);
+    case "Binary":
+      return (
+        isVolatileAst(ast.left, volatileFunctions) || isVolatileAst(ast.right, volatileFunctions)
+      );
+    default:
+      return false;
+  }
 }
 function dependencyKeys(
   ast: Ast,
@@ -125,12 +153,15 @@ export const createSessionWithRegistry = <E, R>(
 ): Effect.Effect<FormulaSession<E, R>, never, ReferenceResolver> =>
   Effect.gen(function* () {
     const policy: CancellationPolicy = options.cancellation ?? "queue";
+    const volatileFunctions = new Set<string>(DEFAULT_VOLATILE_FUNCTIONS);
+    for (const name of options.volatileFunctions ?? []) volatileFunctions.add(name.toUpperCase());
     const external = yield* ReferenceResolver;
     const semaphore = yield* Effect.makeSemaphore(1);
     const state = yield* Ref.make<SessionState>({
       inputs: new Map(),
       formulas: new Map(),
       results: new Map(),
+      volatile: new Set(),
       revision: 0,
     });
     const nextToken = yield* Ref.make(0);
@@ -158,12 +189,13 @@ export const createSessionWithRegistry = <E, R>(
         const nextInputs = new Map(current.inputs);
         const nextFormulas = new Map(current.formulas);
         const nextResults = new Map(current.results);
+        const nextVolatile = new Set(current.volatile);
         const touched = new Set<string>();
         for (const entry of updates) {
           if (
             !entry.key ||
             (!(entry.key.startsWith("cell:") && Option.isSome(parseAddress(entry.key))) &&
-              !/^(?:field:[A-Za-z_][A-Za-z0-9_.-]*|name:[A-Z_][A-Z0-9_.]*)$/.test(entry.key))
+              !/^(?:field:[A-Za-z_][A-Za-z0-9_.-]*|name:[A-Za-z_][A-Za-z0-9_.]*)$/.test(entry.key))
           )
             return yield* Effect.fail(
               new EvaluationFailure({ message: `Invalid reference key: ${entry.key}` }),
@@ -208,6 +240,7 @@ export const createSessionWithRegistry = <E, R>(
               nextInputs.set(entry.key, decoded.right);
               nextFormulas.delete(entry.key);
               nextResults.delete(entry.key);
+              nextVolatile.delete(entry.key);
               break;
             }
             case "Formula": {
@@ -227,18 +260,25 @@ export const createSessionWithRegistry = <E, R>(
               });
               nextFormulas.set(entry.key, ast);
               nextInputs.delete(entry.key);
+              if (isVolatileAst(ast, volatileFunctions)) nextVolatile.add(entry.key);
+              else nextVolatile.delete(entry.key);
               break;
             }
             case "Remove":
               nextInputs.delete(entry.key);
               nextFormulas.delete(entry.key);
               nextResults.delete(entry.key);
+              nextVolatile.delete(entry.key);
               break;
           }
         }
+        const seeds = new Set<string>(touched);
+        if (options.recalculateVolatileOnUpdate) {
+          for (const key of nextVolatile) seeds.add(key);
+        }
         const dirty = affected(
           nextFormulas,
-          touched,
+          seeds,
           options.maxRangeCells ?? 10000,
           options.grid,
           options.sheetOrder,
@@ -293,6 +333,7 @@ export const createSessionWithRegistry = <E, R>(
               inputs: nextInputs,
               formulas: nextFormulas,
               results: nextResults,
+              volatile: nextVolatile,
               revision,
             });
             return true;
@@ -301,6 +342,64 @@ export const createSessionWithRegistry = <E, R>(
         if (!committed) return yield* Effect.interrupt;
         return { revision, changed };
       });
+    const runRecalculateVolatile = (): Effect.Effect<
+      Revision,
+      ResolutionFailure | EvaluationFailure | E,
+      R
+    > =>
+      Effect.gen(function* () {
+        const current = yield* Ref.get(state);
+        if (current.volatile.size === 0) {
+          return { revision: current.revision, changed: new Map<string, Value>() };
+        }
+        const dirty = affected(
+          current.formulas,
+          current.volatile,
+          options.maxRangeCells ?? 10000,
+          options.grid,
+          options.sheetOrder,
+        );
+        const active = new Set<string>();
+        const computed = new Map<string, Value>();
+        const compute = (
+          key: string,
+        ): Effect.Effect<Value, ResolutionFailure | EvaluationFailure | E, R> =>
+          Effect.gen(function* () {
+            if (current.inputs.has(key)) return current.inputs.get(key)!;
+            const ast = current.formulas.get(key);
+            if (!ast) return yield* external.get(key);
+            if (active.has(key)) return error("#CYCLE!");
+            if (computed.has(key)) return computed.get(key)!;
+            if (!dirty.has(key) && current.results.has(key)) return current.results.get(key)!;
+            active.add(key);
+            const local: ReferenceResolverService<ResolutionFailure | EvaluationFailure | E, R> = {
+              get: compute,
+            };
+            const value = yield* evaluateWithServices(ast, functions, local, options);
+            active.delete(key);
+            computed.set(key, value);
+            return value;
+          });
+        for (const key of dirty) yield* compute(key);
+        const nextResults = new Map(current.results);
+        const changed = new Map<string, Value>();
+        for (const [key, value] of computed) {
+          nextResults.set(key, value);
+          if (JSON.stringify(value) !== JSON.stringify(current.results.get(key)))
+            changed.set(key, value);
+        }
+        if (changed.size === 0) {
+          return { revision: current.revision, changed };
+        }
+        const revision = current.revision + 1;
+        yield* Ref.set(state, { ...current, results: nextResults, revision });
+        return { revision, changed };
+      });
+    const recalculateVolatile = (): Effect.Effect<
+      Revision,
+      ResolutionFailure | EvaluationFailure | E,
+      R
+    > => semaphore.withPermits(1)(runRecalculateVolatile());
     const SUPERSEDED = Symbol("superseded");
     const update = (
       updates: readonly Update[],
@@ -342,5 +441,5 @@ export const createSessionWithRegistry = <E, R>(
         }),
       );
     };
-    return { update, get, snapshot };
+    return { update, recalculateVolatile, get, snapshot };
   });

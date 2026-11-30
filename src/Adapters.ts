@@ -26,10 +26,22 @@ export interface FormulaHost {
   readonly set: (
     entries: Readonly<Record<string, Entry>>,
   ) => Effect.Effect<HostRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly recalculateVolatile: () => Effect.Effect<
+    HostRevision,
+    EvaluationFailure | ResolutionFailure
+  >;
   readonly get: (name: string) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
   readonly snapshot: () => Effect.Effect<ReadonlyMap<string, Value>>;
 }
+export interface SpreadsheetHost extends FormulaHost {
+  readonly defineName: (
+    name: string,
+    entry: Entry | null,
+  ) => Effect.Effect<HostRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly getName: (name: string) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
+}
 const fieldName = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+const definedNamePattern = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 
 function cellKey(name: string): Option.Option<string> {
   const upper = name.toUpperCase();
@@ -45,6 +57,29 @@ function cellKey(name: string): Option.Option<string> {
 function fieldKey(name: string): Option.Option<string> {
   return fieldName.test(name) ? Option.some(`field:${name}`) : Option.none();
 }
+function nameKey(name: string): Option.Option<string> {
+  return definedNamePattern.test(name) ? Option.some(`name:${name.toLowerCase()}`) : Option.none();
+}
+function validateDefinedName(name: string): Effect.Effect<string, EvaluationFailure> {
+  return Option.match(nameKey(name), {
+    onNone: () => Effect.fail(new EvaluationFailure({ message: `Invalid defined name: ${name}` })),
+    onSome: Effect.succeed,
+  });
+}
+function entryToUpdate(key: string, entry: Entry | null): Update {
+  if (entry === null) return { _tag: "Remove", key };
+  if ("formula" in entry) return { _tag: "Formula", key, formula: entry.formula };
+  return { _tag: "Input", key, value: entry };
+}
+function toHostChanged(changed: ReadonlyMap<string, Value>, prefix: string): Map<string, Value> {
+  const mapped = new Map<string, Value>();
+  const keyPrefix = `${prefix}:`;
+  for (const [key, value] of changed) {
+    if (key.startsWith(keyPrefix)) mapped.set(key.slice(keyPrefix.length), value);
+    else if (key.startsWith("name:")) mapped.set(key, value);
+  }
+  return mapped;
+}
 function host(
   session: FormulaSession,
   keyOf: (name: string) => Option.Option<string>,
@@ -58,36 +93,38 @@ function host(
       onSome: Effect.succeed,
     });
   };
+  const keyPrefix = `${prefix}:`;
   return {
     set: (entries) =>
       Effect.gen(function* () {
         const updates: Update[] = [];
         for (const [name, entry] of Object.entries(entries)) {
           const key = yield* validate(name);
-          if (entry === null) updates.push({ _tag: "Remove", key });
-          else if ("formula" in entry)
-            updates.push({ _tag: "Formula", key, formula: entry.formula });
-          else updates.push({ _tag: "Input", key, value: entry });
+          updates.push(entryToUpdate(key, entry));
         }
         const result: Revision = yield* session.update(updates);
-        const changed = new Map<string, Value>();
-        for (const [key, value] of result.changed) changed.set(key.slice(prefix.length + 1), value);
-        return { revision: result.revision, changed };
+        return { revision: result.revision, changed: toHostChanged(result.changed, prefix) };
       }),
+    recalculateVolatile: () =>
+      Effect.map(session.recalculateVolatile(), (result) => ({
+        revision: result.revision,
+        changed: toHostChanged(result.changed, prefix),
+      })),
     get: (name) => Effect.flatMap(validate(name), (key) => session.get(key)),
     snapshot: () =>
-      Effect.map(
-        session.snapshot(),
-        (values) =>
-          new Map([...values].map(([key, value]) => [key.slice(prefix.length + 1), value])),
-      ),
+      Effect.map(session.snapshot(), (values) => {
+        const mapped = new Map<string, Value>();
+        for (const [key, value] of values)
+          if (key.startsWith(keyPrefix)) mapped.set(key.slice(keyPrefix.length), value);
+        return mapped;
+      }),
   };
 }
 
 /** A1 cells are blank until assigned. Formulas and values share the same session. */
 export const createSpreadsheet = (
   options: SessionOptions = {},
-): Effect.Effect<FormulaHost, never, FunctionRegistry> =>
+): Effect.Effect<SpreadsheetHost, never, FunctionRegistry> =>
   Effect.gen(function* () {
     const functions = yield* FunctionRegistry;
     const resolver = Layer.succeed(ReferenceResolver, {
@@ -100,7 +137,17 @@ export const createSpreadsheet = (
     const session = yield* createSession(options).pipe(
       Effect.provide(Layer.merge(resolver, registry)),
     );
-    return host(session, cellKey, "cell");
+    const base = host(session, cellKey, "cell");
+    return {
+      ...base,
+      defineName: (name, entry) =>
+        Effect.gen(function* () {
+          const key = yield* validateDefinedName(name);
+          const result: Revision = yield* session.update([entryToUpdate(key, entry)]);
+          return { revision: result.revision, changed: toHostChanged(result.changed, "cell") };
+        }),
+      getName: (name) => Effect.flatMap(validateDefinedName(name), (key) => session.get(key)),
+    } satisfies SpreadsheetHost;
   });
 
 /** Declared fields are blank until assigned; references to unknown fields return #REF!. */
@@ -144,6 +191,7 @@ export const createForm = (
           for (const name of Object.keys(entries)) yield* checked(name);
           return yield* base.set(entries);
         }),
+      recalculateVolatile: base.recalculateVolatile,
       get: (name: string) => Effect.flatMap(checked(name), () => base.get(name)),
       snapshot: base.snapshot,
     } satisfies FormulaHost;
@@ -180,6 +228,15 @@ export interface WorkbookHost {
     name: string,
   ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
   readonly sheets: () => Effect.Effect<readonly string[]>;
+  readonly recalculateVolatile: () => Effect.Effect<
+    WorkbookRevision,
+    EvaluationFailure | ResolutionFailure
+  >;
+  readonly defineName: (
+    name: string,
+    entry: Entry | null,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly getName: (name: string) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
 }
 interface WorkbookState {
   readonly order: readonly string[];
@@ -504,6 +561,37 @@ export const createWorkbook = (
           }),
         ),
       sheets: () => semaphore.withPermits(1)(Effect.map(Ref.get(state), (s) => [...s.order])),
+      recalculateVolatile: () =>
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(state);
+            const result: Revision = yield* session.recalculateVolatile();
+            return {
+              revision: result.revision,
+              changed: toWorkbookChanged(result.changed, current.names),
+            };
+          }),
+        ),
+      defineName: (name, entry) =>
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const key = yield* validateDefinedName(name);
+            const current = yield* Ref.get(state);
+            const nextFormulas = new Map(current.formulas);
+            if (entry !== null && "formula" in entry) nextFormulas.set(key, entry.formula);
+            else nextFormulas.delete(key);
+            const result: Revision = yield* session.update([entryToUpdate(key, entry)]);
+            yield* Ref.set(state, { ...current, formulas: nextFormulas });
+            return {
+              revision: result.revision,
+              changed: toWorkbookChanged(result.changed, current.names),
+            };
+          }),
+        ),
+      getName: (name) =>
+        semaphore.withPermits(1)(
+          Effect.flatMap(validateDefinedName(name), (key) => session.get(key)),
+        ),
     } satisfies WorkbookHost;
   });
 

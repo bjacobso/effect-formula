@@ -1060,6 +1060,7 @@ export function typedFormula<
         > => ({
           get: session.get,
           snapshot: session.snapshot,
+          recalculateVolatile: session.recalculateVolatile,
           update: (updates) =>
             Effect.gen(function* () {
               const checked: Update[] = [];
