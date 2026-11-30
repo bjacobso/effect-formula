@@ -750,4 +750,16 @@ describe("onboarded FORMULA_EXAMPLES parity", () => {
       ),
     ).toBe("a,b,c");
   });
+
+  it("formats ISO dates via TEXT(DATE(LEFT/MID/RIGHT), mm/dd/yyyy) through evaluateNamedPlain", () => {
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          '=TEXT(DATE(LEFT(form.d,4), MID(form.d,6,2), RIGHT(form.d,2)), "mm/dd/yyyy")',
+          { "form.d": "2026-07-23" },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe("07/23/2026");
+  });
 });
