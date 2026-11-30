@@ -8,7 +8,15 @@ import {
   ReferenceResolver,
   type ResolutionFailure,
 } from "./Engine.js";
-import { type Ast, type Dialect, type ParseError, parse, references } from "./Parser.js";
+import {
+  type Ast,
+  type Dialect,
+  ParseError,
+  type ParseOptions,
+  parse,
+  parseSync,
+  references,
+} from "./Parser.js";
 import {
   createSessionWithRegistry,
   type Revision,
@@ -128,14 +136,156 @@ export function toPlainValue(value: Value): PlainValue {
   }
 }
 
+export type FormulaValidationResult =
+  | { readonly ok: true; readonly ast: Ast }
+  | { readonly ok: false; readonly error?: ParseError; readonly message: string };
+
+/**
+ * Extract the unique list of referenced named-expression identifiers from a formula string or AST.
+ *
+ * - When given a formula string, parses with `captureSpans: true` (defaulting `dialect: "excel"`)
+ *   and preserves each identifier's original spelling/casing in source order.
+ * - When given a pre-parsed `Ast`, returns the unique unprefixed `name:` keys (stripped of `"name:"`).
+ */
+export function referencedNames(
+  formula: string | Ast,
+  options: ParseOptions = {},
+): ReadonlyArray<string> {
+  const source = typeof formula === "string" ? formula : undefined;
+  const ast: Ast =
+    typeof formula === "string"
+      ? parseSync(formula, { ...options, dialect: options.dialect ?? "excel", captureSpans: true })
+      : formula;
+  const seen = new Set<string>();
+  const names: string[] = [];
+  const visit = (node: Ast): void => {
+    switch (node._tag) {
+      case "Reference":
+        if (node.key.startsWith("name:") && !seen.has(node.key)) {
+          seen.add(node.key);
+          if (source !== undefined && node.span) {
+            let raw = source.slice(node.span.start, node.span.end).trim();
+            while (raw.startsWith("(") && raw.endsWith(")")) {
+              raw = raw.slice(1, -1).trim();
+            }
+            if (raw.startsWith("$$")) raw = raw.slice(2);
+            names.push(raw);
+          } else {
+            names.push(node.key.slice("name:".length));
+          }
+        }
+        break;
+      case "Unary":
+        visit(node.value);
+        break;
+      case "Binary":
+        visit(node.left);
+        visit(node.right);
+        break;
+      case "Call":
+        for (const arg of node.args) visit(arg);
+        break;
+    }
+  };
+  visit(ast);
+  return names;
+}
+
+function checkParenthesisBalance(source: string): "ok" | "unmatched_close" | "missing_close" {
+  let depth = 0;
+  let inDoubleQuote = false;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i]!;
+    if (inDoubleQuote) {
+      if (ch === '"') {
+        if (source[i + 1] === '"') {
+          i++;
+        } else {
+          inDoubleQuote = false;
+        }
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inDoubleQuote = true;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth < 0) return "unmatched_close";
+    }
+  }
+  return depth > 0 ? "missing_close" : "ok";
+}
+
+function describeParseError(trimmed: string, err: ParseError): string {
+  if (err.message === "Unclosed string") {
+    return 'Unclosed double quote (") in formula';
+  }
+  if (
+    err.message === "Unclosed quoted sheet name" ||
+    err.message === "Expected ! after quoted sheet name" ||
+    err.message === "Invalid sheet name"
+  ) {
+    return 'Single quotes are not supported for text; use double quotes (") instead';
+  }
+  const balance = checkParenthesisBalance(trimmed);
+  if (balance === "unmatched_close") {
+    return 'Unmatched closing parenthesis ")"';
+  }
+  if (balance === "missing_close" || err.message === "Expected )") {
+    return 'Missing closing parenthesis ")"';
+  }
+  if (err.message === "Expected expression") {
+    return "Incomplete expression: expected a value or operand";
+  }
+  return err.message;
+}
+
+/**
+ * Validate a formula string synchronously and return either its parsed `Ast`
+ * or a human-friendly validation failure (with the underlying `ParseError` when available).
+ */
+export function validateFormula(
+  formula: string,
+  options: ParseOptions = {},
+): FormulaValidationResult {
+  const trimmed = formula.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: "Formula cannot be empty" };
+  }
+  if (!trimmed.startsWith("=")) {
+    return { ok: false, message: 'Formula must start with "="' };
+  }
+  try {
+    const ast = parseSync(trimmed, { ...options, dialect: options.dialect ?? "excel" });
+    return { ok: true, ast };
+  } catch (cause) {
+    const parseError =
+      cause instanceof ParseError
+        ? cause
+        : new ParseError({
+            message: cause instanceof Error ? cause.message : String(cause),
+            offset: 0,
+          });
+    return {
+      ok: false,
+      error: parseError,
+      message: describeParseError(trimmed, parseError),
+    };
+  }
+}
+
 /**
  * Default host-value converter:
  * - `null` / `undefined` -> `Blank`
  * - `boolean` -> `Boolean`
  * - `number` -> `Number` (non-finite -> `#NUM!`)
  * - `string` -> `Text`
- * - `string[]` -> comma-joined `Text`
+ * - `Array` (including non-string elements) -> comma-joined `Text`
  * - `{ error: FormulaErrorCode }` -> `Error`
+ * - `symbol` -> `Text` (`value.toString()`)
+ * - plain objects / records -> `Text` (`JSON.stringify(value)`)
  * - other values -> `#VALUE!`
  */
 export function defaultConvertValue(value: unknown): Scalar {
@@ -143,16 +293,25 @@ export function defaultConvertValue(value: unknown): Scalar {
   if (typeof value === "boolean") return bool(value);
   if (typeof value === "number") return number(value);
   if (typeof value === "string") return text(value);
-  if (Array.isArray(value) && value.every((entry): entry is string => typeof entry === "string"))
-    return text(value.join(","));
+  if (Array.isArray(value)) return text(value.join(","));
   if (isPlainError(value)) return error(value.error);
+  if (typeof value === "symbol") return text(value.toString());
+  if (typeof value === "object") {
+    try {
+      const serialized = JSON.stringify(value);
+      return serialized !== undefined ? text(serialized) : error("#VALUE!");
+    } catch {
+      return error("#VALUE!");
+    }
+  }
   return error("#VALUE!");
 }
 
 /**
  * Converter preset matching HyperFormula form/production coercion policy:
  * canonical safe integer strings (e.g. `"7956297"`, `"0"`, `"-42"`) become `Number`,
- * while leading zeros (`"001234567"`), dates (`"2026-01-01"`), and long IDs stay `Text`.
+ * while leading zeros (`"071824288"`, `"001234567"`), dates (`"2026-01-01"`),
+ * and >15-digit / unsafe integer IDs (`"12345678901234567890"`) stay `Text`.
  */
 export function numericStringConvertValue(value: unknown): Scalar {
   if (typeof value === "string") {

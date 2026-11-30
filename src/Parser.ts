@@ -284,7 +284,7 @@ class Reader {
     return this.tokens[this.index]!;
   }
   take(value: string): boolean {
-    if (this.current.value === value) {
+    if (this.current.kind === "symbol" && this.current.value === value) {
       this.index++;
       return true;
     }
@@ -299,7 +299,7 @@ class Reader {
   expression(min = 0): Ast {
     if (++this.depth > this.maxDepth) this.fail("Formula nesting limit exceeded");
     let left = this.primary();
-    while (true) {
+    while (this.current.kind === "symbol") {
       const op = this.current.value;
       if (op === "%" && 7 >= min) {
         this.index++;
@@ -531,7 +531,8 @@ class Reader {
         if (!this.take(")")) {
           while (true) {
             args.push(
-              this.current.value === this.separator || this.current.value === ")"
+              this.current.kind === "symbol" &&
+                (this.current.value === this.separator || this.current.value === ")")
                 ? this.span(
                     { _tag: "Missing" },
                     this.current.offset + this.sourceOffset,

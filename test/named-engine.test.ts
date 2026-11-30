@@ -18,7 +18,9 @@ import {
   fromPlainValue,
   normalizeName,
   numericStringConvertValue,
+  referencedNames,
   toPlainValue,
+  validateFormula,
 } from "../src/NamedEngine.js";
 import {
   PRODUCTION_FORMULA_FIXTURES,
@@ -54,8 +56,11 @@ describe("NamedEngine value conversion", () => {
     expect(defaultConvertValue(Number.POSITIVE_INFINITY)).toEqual(error("#NUM!"));
     expect(defaultConvertValue("123")).toEqual(text("123"));
     expect(defaultConvertValue(["a", "b", "c"])).toEqual(text("a,b,c"));
+    expect(defaultConvertValue(["a", 2, true])).toEqual(text("a,2,true"));
     expect(defaultConvertValue({ error: "#N/A" })).toEqual(error("#N/A"));
-    expect(defaultConvertValue({ nested: true })).toEqual(error("#VALUE!"));
+    expect(defaultConvertValue({ nested: true })).toEqual(text('{"nested":true}'));
+    expect(defaultConvertValue(Symbol("tag"))).toEqual(text("Symbol(tag)"));
+    expect(defaultConvertValue(() => 1)).toEqual(error("#VALUE!"));
 
     expect(fromPlainValue("42")).toEqual(text("42"));
     expect(fromPlainValue("42", numericStringConvertValue)).toEqual(number(42));
@@ -65,6 +70,7 @@ describe("NamedEngine value conversion", () => {
     expect(numericStringConvertValue("0")).toEqual(number(0));
     expect(numericStringConvertValue("-42")).toEqual(number(-42));
     expect(numericStringConvertValue("7956297")).toEqual(number(7956297));
+    expect(numericStringConvertValue("071824288")).toEqual(text("071824288"));
     expect(numericStringConvertValue("001234567")).toEqual(text("001234567"));
     expect(numericStringConvertValue("12345678901234567890")).toEqual(text("12345678901234567890"));
     expect(numericStringConvertValue("2026-01-01")).toEqual(text("2026-01-01"));
@@ -72,6 +78,9 @@ describe("NamedEngine value conversion", () => {
     expect(numericStringConvertValue("3.14")).toEqual(text("3.14"));
     expect(numericStringConvertValue("")).toEqual(text(""));
     expect(numericStringConvertValue(["x", "y"])).toEqual(text("x,y"));
+    expect(numericStringConvertValue(["x", 1, false])).toEqual(text("x,1,false"));
+    expect(numericStringConvertValue({ a: 1, b: "two" })).toEqual(text('{"a":1,"b":"two"}'));
+    expect(numericStringConvertValue(Symbol("id"))).toEqual(text("Symbol(id)"));
     expect(numericStringConvertValue(null)).toEqual(blank);
   });
 
@@ -392,5 +401,353 @@ describe("createNamedEngine (stateful incremental)", () => {
       evaluateNamed("=form.x", { "form.x": Symbol("x") }, { convertValue: strictConvert }),
     );
     expect(exit._tag).toBe("Failure");
+  });
+});
+
+describe("referencedNames", () => {
+  it("preserves original spelling/casing in source order and deduplicates case-insensitively", () => {
+    expect(referencedNames("=form.hours * form.rate + form.hours")).toEqual([
+      "form.hours",
+      "form.rate",
+    ]);
+    expect(referencedNames('=Form.FirstName & " " & form.lastName & FORM.FIRSTNAME')).toEqual([
+      "Form.FirstName",
+      "form.lastName",
+    ]);
+    expect(referencedNames("=(form.hours) * (( form.rate ))")).toEqual(["form.hours", "form.rate"]);
+  });
+
+  it("ignores string literals, cell references, and ranges", () => {
+    expect(
+      referencedNames('=IF(form.status = "form.ignored", SUM(A1:B2, C3, form.bonus), 0)'),
+    ).toEqual(["form.status", "form.bonus"]);
+  });
+
+  it("returns unprefixed canonical keys when given a pre-parsed Ast and supports dialect option", () => {
+    const ast = parseSync("=form.hours * form.rate + form.hours", { dialect: "excel" });
+    expect(referencedNames(ast)).toEqual(["FORM.HOURS", "FORM.RATE"]);
+    expect(referencedNames("=IF(form.ok; form.a; form.b)", { dialect: "openformula" })).toEqual([
+      "form.ok",
+      "form.a",
+      "form.b",
+    ]);
+  });
+});
+
+describe("validateFormula", () => {
+  it("returns ok with Ast for valid formulas", () => {
+    const res = validateFormula('  =IF(form.score >= 80, "pass", "fail")  ');
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.ast._tag).toBe("Call");
+    }
+
+    const odf = validateFormula('=IF(form.ok; "yes"; "no")', { dialect: "openformula" });
+    expect(odf.ok).toBe(true);
+  });
+
+  it("rejects empty formulas and missing leading '='", () => {
+    const empty = validateFormula("   ");
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) {
+      expect(empty.error).toBeUndefined();
+      expect(empty.message.toLowerCase()).toContain("empty");
+    }
+
+    const noEquals = validateFormula("form.hours * form.rate");
+    expect(noEquals.ok).toBe(false);
+    if (!noEquals.ok) {
+      expect(noEquals.error).toBeUndefined();
+      expect(noEquals.message).toContain("=");
+    }
+  });
+
+  it("reports human-friendly messages with ParseError for common syntax mistakes", () => {
+    const unclosedQuote = validateFormula('=IF(form.a = "yes, 1, 0)');
+    expect(unclosedQuote.ok).toBe(false);
+    if (!unclosedQuote.ok) {
+      expect(unclosedQuote.error?._tag).toBe("ParseError");
+      expect(unclosedQuote.message.toLowerCase()).toContain("quote");
+    }
+
+    const singleQuotes = validateFormula("=IF(form.a = 'yes', 1, 0)");
+    expect(singleQuotes.ok).toBe(false);
+    if (!singleQuotes.ok) {
+      expect(singleQuotes.error?._tag).toBe("ParseError");
+      expect(singleQuotes.message.toLowerCase()).toContain("double quote");
+    }
+
+    const missingParen = validateFormula("=IF(form.a = 1, 2, 3");
+    expect(missingParen.ok).toBe(false);
+    if (!missingParen.ok) {
+      expect(missingParen.error?._tag).toBe("ParseError");
+      expect(missingParen.message.toLowerCase()).toContain("missing closing parenthesis");
+    }
+
+    const extraParen = validateFormula("=(form.a + form.b))");
+    expect(extraParen.ok).toBe(false);
+    if (!extraParen.ok) {
+      expect(extraParen.error?._tag).toBe("ParseError");
+      expect(extraParen.message.toLowerCase()).toContain("unmatched closing parenthesis");
+    }
+
+    const trailingOp = validateFormula("=form.a +");
+    expect(trailingOp.ok).toBe(false);
+    if (!trailingOp.ok) {
+      expect(trailingOp.error?._tag).toBe("ParseError");
+      expect(trailingOp.message.toLowerCase()).toContain("incomplete");
+    }
+  });
+});
+
+describe("Effect.runSync synchronous usage", () => {
+  it("runs evaluateNamed, evaluateNamedPlain, and createNamedEngine synchronously", () => {
+    const val = Effect.runSync(
+      evaluateNamed("=form.hours * form.rate", { "form.hours": 8, "form.rate": 45 }),
+    );
+    expect(val).toEqual(number(360));
+
+    const plain = Effect.runSync(
+      evaluateNamedPlain('=form.first & " " & form.last', {
+        "form.first": "Ada",
+        "form.last": "Lovelace",
+      }),
+    );
+    expect(plain).toBe("Ada Lovelace");
+
+    const engine = Effect.runSync(
+      createNamedEngine({
+        compatibility: "hyperformula",
+        convertValue: numericStringConvertValue,
+        bindMissing: "all",
+      }),
+    );
+    Effect.runSync(
+      engine.setFormulas({
+        "form.gross": "=form.hours * form.rate",
+        "form.net": "=form.gross - form.deductions",
+      }),
+    );
+    Effect.runSync(
+      engine.setValues({
+        "form.hours": "40",
+        "form.rate": "50",
+        "form.deductions": "250",
+      }),
+    );
+    expect(Effect.runSync(engine.getPlain("form.gross"))).toBe(2000);
+    expect(Effect.runSync(engine.getPlain("form.net"))).toBe(1750);
+
+    const rev = Effect.runSync(engine.setValue("form.hours", 45));
+    expect(rev.changed.get("name:FORM.GROSS")).toEqual(number(2250));
+    expect(rev.changed.get("name:FORM.NET")).toEqual(number(2000));
+    expect(Effect.runSync(engine.snapshotPlain()).get("name:FORM.NET")).toBe(2000);
+  });
+});
+
+describe("onboarded FORMULA_EXAMPLES parity", () => {
+  const onboardedOptions = {
+    compatibility: "hyperformula" as const,
+    convertValue: numericStringConvertValue,
+    bindMissing: "all" as const,
+  };
+
+  it("1. arithmetic: form.hours * form.rate", () => {
+    const formula = "=form.hours * form.rate";
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(formula, { "form.hours": 37.5, "form.rate": 40 }, onboardedOptions),
+      ),
+    ).toBe(1500);
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(formula, { "form.hours": "40", "form.rate": "25" }, onboardedOptions),
+      ),
+    ).toBe(1000);
+    expect(Effect.runSync(evaluateNamedPlain(formula, {}, onboardedOptions))).toBe(0);
+  });
+
+  it('2. string concatenation: first_name & " " & last_name', () => {
+    const formula = '=form.first_name & " " & form.last_name';
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          formula,
+          { "form.first_name": "Grace", "form.last_name": "Hopper" },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe("Grace Hopper");
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          '=first_name & " " & last_name',
+          { first_name: "Alan", last_name: "Turing" },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe("Alan Turing");
+  });
+
+  it("3. multi-select count via LEN and SUBSTITUTE", () => {
+    const formula =
+      '=IF(form.skills="", 0, LEN(form.skills) - LEN(SUBSTITUTE(form.skills, ",", "")) + 1)';
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(formula, { "form.skills": ["js", "ts", "effect"] }, onboardedOptions),
+      ),
+    ).toBe(3);
+    expect(
+      Effect.runSync(evaluateNamedPlain(formula, { "form.skills": ["js"] }, onboardedOptions)),
+    ).toBe(1);
+    expect(
+      Effect.runSync(evaluateNamedPlain(formula, { "form.skills": [] }, onboardedOptions)),
+    ).toBe(0);
+    expect(Effect.runSync(evaluateNamedPlain(formula, {}, onboardedOptions))).toBe(0);
+  });
+
+  it("4. multi-select membership via ISNUMBER(FIND(...))", () => {
+    const formula = '=IF(ISNUMBER(FIND("typescript", form.skills)), "Yes", "No")';
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          formula,
+          { "form.skills": ["javascript", "typescript"] },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe("Yes");
+    expect(
+      Effect.runSync(evaluateNamedPlain(formula, { "form.skills": ["python"] }, onboardedOptions)),
+    ).toBe("No");
+    expect(Effect.runSync(evaluateNamedPlain(formula, {}, onboardedOptions))).toBe("No");
+  });
+
+  it("5. ISO date difference via DATE(LEFT(...), MID(...), RIGHT(...)) - DATE(...)", () => {
+    const formula =
+      "=DATE(LEFT(form.end_date, 4), MID(form.end_date, 6, 2), RIGHT(form.end_date, 2)) - DATE(LEFT(form.start_date, 4), MID(form.start_date, 6, 2), RIGHT(form.start_date, 2))";
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          formula,
+          { "form.start_date": "2026-03-01", "form.end_date": "2026-03-15" },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe(14);
+  });
+
+  it("6. checkbox IF", () => {
+    const formula = '=IF(form.agreed, "Agreed", "Pending")';
+    expect(
+      Effect.runSync(evaluateNamedPlain(formula, { "form.agreed": true }, onboardedOptions)),
+    ).toBe("Agreed");
+    expect(
+      Effect.runSync(evaluateNamedPlain(formula, { "form.agreed": false }, onboardedOptions)),
+    ).toBe("Pending");
+    expect(Effect.runSync(evaluateNamedPlain(formula, {}, onboardedOptions))).toBe("Pending");
+  });
+
+  it('7. blank guard IF(x="", 0, ...)', () => {
+    const formula = '=IF(form.bonus="", 0, form.bonus * 0.1)';
+    expect(Effect.runSync(evaluateNamedPlain(formula, {}, onboardedOptions))).toBe(0);
+    expect(
+      Effect.runSync(evaluateNamedPlain(formula, { "form.bonus": "" }, onboardedOptions)),
+    ).toBe(0);
+    expect(
+      Effect.runSync(evaluateNamedPlain(formula, { "form.bonus": "500" }, onboardedOptions)),
+    ).toBe(50);
+  });
+
+  it("8. leading-zero I-9 copy formula preserves leading zeros and long IDs", () => {
+    const formula =
+      '=IF(AND(form.employee_document_types="list_b_and_c", form.listb_document_type="state_dl_id"), form.listb_state_doc_number, "")';
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          formula,
+          {
+            "form.employee_document_types": "list_b_and_c",
+            "form.listb_document_type": "state_dl_id",
+            "form.listb_state_doc_number": "071824288",
+          },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe("071824288");
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          formula,
+          {
+            "form.employee_document_types": "list_b_and_c",
+            "form.listb_document_type": "state_dl_id",
+            "form.listb_state_doc_number": "12345678901234567890",
+          },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe("12345678901234567890");
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          formula,
+          {
+            "form.employee_document_types": "list_b_and_c",
+            "form.listb_document_type": "state_dl_id",
+            "form.listb_state_doc_number": "7956297",
+          },
+          onboardedOptions,
+        ),
+      ),
+    ).toBe(7956297);
+  });
+
+  it("9. dependent formula fields propagate updates through createNamedEngine", () => {
+    const engine = Effect.runSync(createNamedEngine(onboardedOptions));
+    Effect.runSync(
+      engine.setFormulas({
+        "form.grand_total": "=form.subtotal + form.tax",
+        "form.tax": "=form.subtotal * 0.1",
+        "form.subtotal": "=form.hours * form.rate",
+      }),
+    );
+    Effect.runSync(engine.setValues({ "form.hours": "10", "form.rate": "100" }));
+    expect(Effect.runSync(engine.getPlain("form.subtotal"))).toBe(1000);
+    expect(Effect.runSync(engine.getPlain("form.tax"))).toBe(100);
+    expect(Effect.runSync(engine.getPlain("form.grand_total"))).toBe(1100);
+
+    const rev = Effect.runSync(engine.setValue("form.hours", "20"));
+    expect(rev.changed.get("name:FORM.SUBTOTAL")).toEqual(number(2000));
+    expect(rev.changed.get("name:FORM.TAX")).toEqual(number(200));
+    expect(rev.changed.get("name:FORM.GRAND_TOTAL")).toEqual(number(2200));
+  });
+
+  it("handles string literals matching parser symbols as call arguments and operands", () => {
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain('=SUBSTITUTE(form.csv, ",", ";")', { "form.csv": "a,b,c" }),
+      ),
+    ).toBe("a;b;c");
+    expect(
+      Effect.runSync(evaluateNamedPlain('=SUBSTITUTE(form.txt, ")", "]")', { "form.txt": "(ok)" })),
+    ).toBe("(ok]");
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain('=SUBSTITUTE(form.expr, "+", "-")', { "form.expr": "1+2+3" }),
+      ),
+    ).toBe("1-2-3");
+    expect(
+      Effect.runSync(evaluateNamedPlain('=IF(form.op = "=", "eq", "other")', { "form.op": "=" })),
+    ).toBe("eq");
+    expect(
+      Effect.runSync(
+        evaluateNamedPlain(
+          '=SUBSTITUTE(form.csv; ";"; ",")',
+          { "form.csv": "a;b;c" },
+          { dialect: "openformula" },
+        ),
+      ),
+    ).toBe("a,b,c");
   });
 });
