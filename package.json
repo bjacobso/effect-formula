@@ -1,7 +1,6 @@
 {
   "name": "effect-formula",
   "version": "0.1.0",
-  "private": true,
   "description": "Effect-native spreadsheet-style formula engine",
   "keywords": [
     "effect",
@@ -12,10 +11,19 @@
     "spreadsheet",
     "typescript"
   ],
+  "homepage": "https://github.com/bjacobso/effect-formula#readme",
+  "bugs": {
+    "url": "https://github.com/bjacobso/effect-formula/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bjacobso/effect-formula.git"
+  },
   "files": [
     "dist",
     "LICENSE",
+    "CHANGELOG.md",
     "README.md",
     "SPEC.md",
     "COMPATIBILITY.md",
@@ -29,6 +37,9 @@
       "import": "./dist/index.js"
     }
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
@@ -41,7 +52,8 @@
     "format:check": "oxfmt --check src test scripts package.json .oxfmtrc.json .oxlintrc.json",
     "lint": "oxlint --deny-warnings src test scripts",
     "bench": "pnpm build && node scripts/benchmark.mjs",
-    "check": "pnpm typecheck && pnpm test && pnpm lint && pnpm format:check && pnpm build"
+    "check": "pnpm typecheck && pnpm test && pnpm lint && pnpm format:check && pnpm build",
+    "prepublishOnly": "pnpm check"
   },
   "devDependencies": {
     "@types/node": "22.15.30",
