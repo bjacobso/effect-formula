@@ -29,10 +29,12 @@ function evaluateExtra(
   referenceArguments: readonly boolean[],
 ): Scalar {
   if (["PRODUCT", "STDEV", "STDEVP", "VAR", "VARP"].includes(name)) {
+    if (!args.length) return error("#VALUE!");
     const sequence = numberSequence(args, referenceArguments, "propagate");
     if (Either.isLeft(sequence)) return sequence.left;
     const values = sequence.right;
-    if (name === "PRODUCT") return number(values.reduce((product, value) => product * value, 1));
+    if (name === "PRODUCT")
+      return number(values.length ? values.reduce((product, value) => product * value, 1) : 0);
     const sample = name === "STDEV" || name === "VAR";
     if (values.length < (sample ? 2 : 1)) return error("#DIV/0!");
     return number(dispersion(values, sample, name.startsWith("STDEV")));
@@ -75,15 +77,13 @@ function evaluateExtra(
     if (isError(oldText)) return oldText;
     if (isError(newText)) return newText;
     if (isError(instance)) return instance;
-    if ((args[3] && instance.value < 1) || !Number.isInteger(instance.value))
-      return error("#VALUE!");
+    if (args[3] && instance.value < 1) return error("#VALUE!");
+    const which = args[3] ? Math.trunc(instance.value) : 0;
     if (oldText.value === "") return source;
-    if (instance.value === 0) return text(source.value.split(oldText.value).join(newText.value));
+    if (which === 0) return text(source.value.split(oldText.value).join(newText.value));
     let seen = 0;
     return text(
-      source.value.replaceAll(oldText.value, (match) =>
-        ++seen === instance.value ? newText.value : match,
-      ),
+      source.value.replaceAll(oldText.value, (match) => (++seen === which ? newText.value : match)),
     );
   }
   return error("#NAME?");

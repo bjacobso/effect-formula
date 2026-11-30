@@ -253,6 +253,7 @@ function aggregate(
   args: readonly Value[],
   referenceArguments: readonly boolean[],
 ): Scalar {
+  if (!args.length) return error("#VALUE!");
   if (name === "COUNTA" || name === "COUNTBLANK") {
     const values = args.flatMap(entries);
     return number(
@@ -276,9 +277,9 @@ function aggregate(
     case "AVERAGE":
       return numbers.length ? number(average(numbers)) : error("#DIV/0!");
     case "MIN":
-      return number(numbers.length ? Math.min(...numbers) : 0);
+      return number(numbers.length ? numbers.reduce((a, b) => (b < a ? b : a)) : 0);
     default:
-      return number(numbers.length ? Math.max(...numbers) : 0);
+      return number(numbers.length ? numbers.reduce((a, b) => (b > a ? b : a)) : 0);
   }
 }
 const builtInNames = new Set(
@@ -366,8 +367,9 @@ function evaluateBuiltIn(name: string, args: readonly Value[], options: EvalOpti
       );
     case "FACT":
       return unary((value) => {
+        if (value < 0) return Number.NaN;
         const n = Math.trunc(value);
-        if (n < 0 || n > 170) return Number.NaN;
+        if (n > 170) return Number.NaN;
         let result = 1;
         for (let i = 2; i <= n; i++) result *= i;
         return result;
@@ -381,7 +383,9 @@ function evaluateBuiltIn(name: string, args: readonly Value[], options: EvalOpti
         left === 0 && right === 0 ? error("#NUM!") : number(left ** right),
       );
     case "ATAN2":
-      return binary((x, y) => (x === 0 && y === 0 ? error("#NUM!") : number(Math.atan2(y, x))));
+      return binary((x, y) =>
+        x === 0 && y === 0 ? error("#NUM!") : number(Math.atan2(y === 0 ? 0 : y, x)),
+      );
     case "MOD":
       return binary((left, right) =>
         right === 0 ? error("#DIV/0!") : number(left - right * Math.floor(left / right)),
@@ -400,9 +404,14 @@ function evaluateBuiltIn(name: string, args: readonly Value[], options: EvalOpti
       const base = args[1] ? toNumber(scalar(args[1])) : number(10);
       if (isError(value)) return value;
       if (isError(base)) return base;
-      return value.value <= 0 || base.value <= 0 || base.value === 1
-        ? error("#NUM!")
-        : number(Math.log(value.value) / Math.log(base.value));
+      if (value.value <= 0 || base.value <= 0 || base.value === 1) return error("#NUM!");
+      return number(
+        base.value === 10
+          ? Math.log10(value.value)
+          : base.value === 2
+            ? Math.log2(value.value)
+            : Math.log(value.value) / Math.log(base.value),
+      );
     }
     case "TRUNC": {
       if (args.length < 1 || args.length > 2) return error("#VALUE!");
@@ -422,7 +431,7 @@ function evaluateBuiltIn(name: string, args: readonly Value[], options: EvalOpti
       if (name === "LEN") return number(Array.from(value.value).length);
       if (name === "LOWER") return text(value.value.toLowerCase());
       if (name === "UPPER") return text(value.value.toUpperCase());
-      return text(value.value.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "").replace(/[\t\n\r ]+/g, " "));
+      return text(value.value.replace(/^ +| +$/g, "").replace(/ +/g, " "));
     }
     case "LEFT":
     case "RIGHT": {
@@ -654,7 +663,7 @@ export function evaluateWithServices<E, R, ER, RR>(
               const criterion = scalar(yield* visit(node.args[1]!));
               if (isError(criterion)) return criterion;
               let resultKeys: readonly (readonly string[])[] = sourceKeys.value;
-              if (node.args[2]) {
+              if (node.args[2] && node.args[2]._tag !== "Missing") {
                 const result = node.args[2];
                 if (result._tag !== "Reference" && result._tag !== "Range") return error("#VALUE!");
                 const offset = offsetReferenceKeys(
@@ -676,7 +685,7 @@ export function evaluateWithServices<E, R, ER, RR>(
                   matched++;
                   if (name === "COUNTIF") continue;
                   const resultKey = resultKeys[row]![col]!;
-                  if (name === "SUMIF" && options.grid) {
+                  if ((name === "SUMIF" || name === "AVERAGEIF") && options.grid) {
                     const address = parseAddress(resultKey);
                     if (
                       Option.isSome(address) &&
@@ -727,6 +736,7 @@ export function evaluateWithServices<E, R, ER, RR>(
             if (name === "AND" || name === "OR") {
               if (!node.args.length) return error("#VALUE!");
               let result = name === "AND";
+              let seen = false;
               for (const arg of node.args) {
                 const evaluated = yield* visit(arg);
                 for (const entry of entries(evaluated)) {
@@ -734,10 +744,11 @@ export function evaluateWithServices<E, R, ER, RR>(
                     continue;
                   const value = toBoolean(entry);
                   if (isError(value)) return value;
+                  seen = true;
                   result = name === "AND" ? result && value.value : result || value.value;
                 }
               }
-              return bool(result);
+              return seen ? bool(result) : error("#VALUE!");
             }
             if (name === "NOT") {
               if (node.args.length !== 1) return error("#VALUE!");
@@ -762,7 +773,12 @@ export function evaluateWithServices<E, R, ER, RR>(
             }
             if (
               name === "COUNTBLANK" &&
-              (node.args.length !== 1 || !["Reference", "Range"].includes(node.args[0]?._tag ?? ""))
+              (node.args.length !== 1 ||
+                !(
+                  node.args[0]?._tag === "Reference" ||
+                  node.args[0]?._tag === "Range" ||
+                  (node.args[0]?._tag === "Binary" && node.args[0].operator === "!")
+                ))
             )
               return error("#VALUE!");
             const referenceArguments = node.args.map(

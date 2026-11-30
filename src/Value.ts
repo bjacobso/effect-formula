@@ -26,7 +26,7 @@ export const ValueSchema = Schema.Union(
 export type Value = typeof ValueSchema.Type;
 export const blank: Scalar = { _tag: "Blank" };
 export const number = (value: number): Extract<Scalar, { _tag: "Number" | "Error" }> =>
-  Number.isFinite(value) ? { _tag: "Number", value } : error("#NUM!");
+  Number.isFinite(value) ? { _tag: "Number", value: value === 0 ? 0 : value } : error("#NUM!");
 export const text = (value: string): Extract<Scalar, { _tag: "Text" }> => ({ _tag: "Text", value });
 export const bool = (value: boolean): Extract<Scalar, { _tag: "Boolean" }> => ({
   _tag: "Boolean",
