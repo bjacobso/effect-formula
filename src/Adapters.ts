@@ -119,7 +119,7 @@ function host(
           if (key.startsWith(keyPrefix)) mapped.set(key.slice(keyPrefix.length), value);
         return mapped;
       }),
-    changes: (session.changes ?? Stream.empty).pipe(
+    changes: session.changes.pipe(
       Stream.map((result) => ({
         revision: result.revision,
         changed: toHostChanged(result.changed, prefix),
@@ -601,7 +601,7 @@ export const createWorkbook = (
         semaphore.withPermits(1)(
           Effect.flatMap(validateDefinedName(name), (key) => session.get(key)),
         ),
-      changes: (session.changes ?? Stream.empty).pipe(
+      changes: session.changes.pipe(
         Stream.mapEffect((result) =>
           Effect.map(Ref.get(state), (current) => ({
             revision: result.revision,

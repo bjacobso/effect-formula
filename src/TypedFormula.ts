@@ -1324,6 +1324,7 @@ export function typedFormula<
         > => ({
           get: session.get,
           snapshot: session.snapshot,
+          changes: session.changes,
           recalculateVolatile: session.recalculateVolatile,
           update: (updates) =>
             Effect.gen(function* () {

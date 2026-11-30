@@ -36,7 +36,7 @@ export interface FormulaSession<E = EvaluationFailure, R = never> {
   >;
   readonly get: (key: string) => Effect.Effect<Value, ResolutionFailure | EvaluationFailure>;
   readonly snapshot: () => Effect.Effect<ReadonlyMap<string, Value>>;
-  readonly changes?: Stream.Stream<Revision>;
+  readonly changes: Stream.Stream<Revision>;
 }
 export type CancellationPolicy = "queue" | "supersede";
 export interface SessionOptions extends ParseOptions, EvalOptions {

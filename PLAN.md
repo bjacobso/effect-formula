@@ -4,7 +4,7 @@ Status: in progress. The first executable slice is implemented; the checklist be
 
 ## Phase 0 — lock the baseline
 
-- Choose a package license before distribution or outside contributions. The public source repository currently grants no reuse license. Keep HyperFormula out of runtime and test dependencies unless a separate license decision explicitly allows it.
+- [x] Add MIT `LICENSE`, package metadata, GitHub Actions CI, and executable README tests (`test/readme.test.ts`). Keep HyperFormula out of runtime and test dependencies unless a separate license decision explicitly allows it.
 - [x] Pin Effect 3 and TypeScript/toolchain versions. Create the package, typecheck, test, and formatting commands.
 - [x] Document current dialect and context-by-context coercion behavior in [SPEC.md](SPEC.md). Audit mixed-type comparisons and locale-dependent conversion before a compatibility claim.
 - [x] Add [conformance/rules.json](conformance/rules.json), a machine-readable matrix keyed to [ODF 1.4 OpenFormula](https://docs.oasis-open.org/office/OpenDocument/os/v1.4-os.html) sections. The checked cases remain `partial` until each full section is audited.
@@ -56,8 +56,9 @@ Status: in progress. The first executable slice is implemented; the checklist be
 - [x] Add a shared criterion matcher and `COUNTIF`, `SUMIF`, and `AVERAGEIF`; support host function profiles that register, override, and remove names.
 - [x] Provide implementation paths and passing examples for all 110 listed Small Group functions and all 31 tracked nonfunction entries.
 - [x] Advance ODF 5.8 reference syntax: sheet-qualified references, bounded whole-row/column ranges, and cross-sheet 3D range spans work (with `sheetOrder`); external IRI sources and subtable locators produce explicit `ParseError` diagnostics.
-- [ ] Audit remaining host-defined date/time behaviors (local time zones, volatile recalculation for `NOW`/`TODAY`), locale-dependent `VALUE` parsing, and `ROWS`/`COLUMNS` single-cell error references. Date epochs, finance solver bounds, lookup matching, database functions, and core math/text/stats/logical/info functions have completed section-level audits (100/110 Small Group functions `verified`).
-- [ ] Audit criterion matching against host wildcard, regular-expression, and whole-cell settings before a conformance claim.
+- [x] Audit `AND`/`OR`, `ROWS`/`COLUMNS` single-cell error refs, all 31 Small Group nonfunction obligations (operators, conversions, syntax, intersection `!`, named expressions, criteria), volatile recalculation (`recalculateVolatile`), and `CriterionOptions` (`exact`/`wildcard`/`regex`, `caseSensitive`, `wholeCell`): **135/141** Small Group obligations `verified` (`conformance/audits.json`).
+- [ ] Audit remaining 6 sampled Small Group functions (`AVERAGEIF`, `COUNTIF`, `NOW`, `SUMIF`, `TODAY`, `VALUE`) before claiming full ODF 1.4 Small Group conformance.
+- [x] Implement and wire 80 ODF Medium Group & modern functions (`MediumMath`, `MediumText`, `MediumDate`, `MediumStats`, `MediumLookup`) across `Engine`, `TypeAnalysis`, and `TypedFormula`, plus Effect-native reactive `changes` `Stream`, tracing spans, and `formatFormula` dialect formatter.
 - [ ] Expand examples into boundary, error, type, reference, and locale cases for every required function and operator; review all general evaluator provisions.
 - [ ] Audit each tracked requirement against the full normative section before moving it to `verified`.
 - Fill the remaining unsupported matrix entries from product needs, prioritizing dates, lookup/reference functions, cross-sheet references, and locale or Excel dialect support based on actual consumers.
