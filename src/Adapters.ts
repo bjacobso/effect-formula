@@ -1,5 +1,5 @@
 import { Effect, Layer, Option, Ref, Stream } from "effect";
-import { addressKey, columnLetters, parseAddress } from "./Address.js";
+import { addressKey, columnLetters, parseAddress, sheetOfKey } from "./Address.js";
 import {
   EvaluationFailure,
   emptyFunctions,
@@ -7,7 +7,8 @@ import {
   ReferenceResolver,
   type ResolutionFailure,
 } from "./Engine.js";
-import type { Ast, ParseError } from "./Parser.js";
+import { type Ast, ParseError, type ParseOptions, parseSync } from "./Parser.js";
+import { rewriteAst, type StructuralEdit } from "./Rewrite.js";
 import {
   createSession,
   type FormulaSession,
@@ -40,6 +41,27 @@ export interface SpreadsheetHost extends FormulaHost {
     entry: Entry | null,
   ) => Effect.Effect<HostRevision, EvaluationFailure | ParseError | ResolutionFailure>;
   readonly getName: (name: string) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
+  readonly insertRows: (
+    index: number,
+    count?: number,
+  ) => Effect.Effect<HostRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly deleteRows: (
+    index: number,
+    count?: number,
+  ) => Effect.Effect<HostRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly insertColumns: (
+    index: number,
+    count?: number,
+  ) => Effect.Effect<HostRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly deleteColumns: (
+    index: number,
+    count?: number,
+  ) => Effect.Effect<HostRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+}
+interface SpreadsheetState {
+  readonly inputs: ReadonlyMap<string, Scalar>;
+  readonly formulas: ReadonlyMap<string, Ast>;
+  readonly namedFormulas: ReadonlyMap<string, Ast>;
 }
 const fieldName = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const definedNamePattern = /^[A-Za-z_][A-Za-z0-9_.]*$/;
@@ -71,6 +93,62 @@ function entryToUpdate(key: string, entry: Entry | null): Update {
   if (entry === null) return { _tag: "Remove", key };
   if ("formula" in entry) return { _tag: "Formula", key, formula: entry.formula };
   return { _tag: "Input", key, value: entry };
+}
+function parseFormulaEntry(
+  formula: string | Ast,
+  options: ParseOptions,
+): Effect.Effect<Ast, ParseError> {
+  if (typeof formula !== "string") return Effect.succeed(formula);
+  return Effect.try({
+    try: () => parseSync(formula, options),
+    catch: (cause) =>
+      cause instanceof ParseError ? cause : new ParseError({ message: String(cause), offset: 0 }),
+  });
+}
+function validateStructuralArgs(
+  index: number,
+  count: number,
+): Effect.Effect<void, EvaluationFailure> {
+  if (!Number.isSafeInteger(index) || index < 1) {
+    return Effect.fail(new EvaluationFailure({ message: `Invalid index: ${index}` }));
+  }
+  if (!Number.isSafeInteger(count) || count < 1) {
+    return Effect.fail(new EvaluationFailure({ message: `Invalid count: ${count}` }));
+  }
+  return Effect.void;
+}
+function shiftCellKey(key: string, edit: StructuralEdit): string | null {
+  const parsed = parseAddress(key);
+  if (Option.isNone(parsed) || parsed.value.kind !== "cell") return key;
+  const addr = parsed.value;
+  if (
+    edit.sheet === undefined
+      ? Option.isSome(addr.sheet)
+      : Option.getOrUndefined(addr.sheet) !== edit.sheet
+  ) {
+    return key;
+  }
+  switch (edit._tag) {
+    case "InsertRows": {
+      const nextRow = addr.row >= edit.index ? addr.row + edit.count : addr.row;
+      return addressKey("cell", `${columnLetters(addr.column)}${nextRow}`, addr.sheet);
+    }
+    case "DeleteRows": {
+      if (addr.row >= edit.index && addr.row < edit.index + edit.count) return null;
+      const nextRow = addr.row >= edit.index + edit.count ? addr.row - edit.count : addr.row;
+      return addressKey("cell", `${columnLetters(addr.column)}${nextRow}`, addr.sheet);
+    }
+    case "InsertColumns": {
+      const nextCol = addr.column >= edit.index ? addr.column + edit.count : addr.column;
+      return addressKey("cell", `${columnLetters(nextCol)}${addr.row}`, addr.sheet);
+    }
+    case "DeleteColumns": {
+      if (addr.column >= edit.index && addr.column < edit.index + edit.count) return null;
+      const nextCol =
+        addr.column >= edit.index + edit.count ? addr.column - edit.count : addr.column;
+      return addressKey("cell", `${columnLetters(nextCol)}${addr.row}`, addr.sheet);
+    }
+  }
 }
 function toHostChanged(changed: ReadonlyMap<string, Value>, prefix: string): Map<string, Value> {
   const mapped = new Map<string, Value>();
@@ -144,16 +222,123 @@ export const createSpreadsheet = (
     const session = yield* createSession(options).pipe(
       Effect.provide(Layer.merge(resolver, registry)),
     );
+    const state = yield* Ref.make<SpreadsheetState>({
+      inputs: new Map(),
+      formulas: new Map(),
+      namedFormulas: new Map(),
+    });
+    const semaphore = yield* Effect.makeSemaphore(1);
     const base = host(session, cellKey, "cell");
-    return {
-      ...base,
-      defineName: (name, entry) =>
+    const validateCell = (name: string): Effect.Effect<string, EvaluationFailure> =>
+      Option.match(cellKey(name), {
+        onNone: () => Effect.fail(new EvaluationFailure({ message: `Invalid cell name: ${name}` })),
+        onSome: Effect.succeed,
+      });
+    const applyStructuralEdit = (edit: StructuralEdit) =>
+      semaphore.withPermits(1)(
         Effect.gen(function* () {
-          const key = yield* validateDefinedName(name);
-          const result: Revision = yield* session.update([entryToUpdate(key, entry)]);
+          yield* validateStructuralArgs(edit.index, edit.count);
+          const current = yield* Ref.get(state);
+          const oldKeys = new Set<string>([...current.inputs.keys(), ...current.formulas.keys()]);
+          const nextInputs = new Map<string, Scalar>();
+          const nextFormulas = new Map<string, Ast>();
+          const nextNamedFormulas = new Map<string, Ast>();
+          for (const [key, value] of current.inputs) {
+            const shifted = shiftCellKey(key, edit);
+            if (shifted !== null) nextInputs.set(shifted, value);
+          }
+          for (const [key, ast] of current.formulas) {
+            const shifted = shiftCellKey(key, edit);
+            if (shifted !== null) nextFormulas.set(shifted, rewriteAst(ast, edit));
+          }
+          for (const [key, ast] of current.namedFormulas) {
+            nextNamedFormulas.set(key, rewriteAst(ast, edit));
+          }
+          const updates: Update[] = [];
+          for (const key of oldKeys) {
+            if (!nextInputs.has(key) && !nextFormulas.has(key)) {
+              updates.push({ _tag: "Remove", key });
+            }
+          }
+          for (const [key, value] of nextInputs) {
+            updates.push({ _tag: "Input", key, value });
+          }
+          for (const [key, ast] of nextFormulas) {
+            updates.push({ _tag: "Formula", key, formula: ast });
+          }
+          for (const [key, ast] of nextNamedFormulas) {
+            updates.push({ _tag: "Formula", key, formula: ast });
+          }
+          const result: Revision = yield* session.update(updates);
+          yield* Ref.set(state, {
+            inputs: nextInputs,
+            formulas: nextFormulas,
+            namedFormulas: nextNamedFormulas,
+          });
           return { revision: result.revision, changed: toHostChanged(result.changed, "cell") };
         }),
+      );
+    return {
+      ...base,
+      set: (entries) =>
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(state);
+            const nextInputs = new Map(current.inputs);
+            const nextFormulas = new Map(current.formulas);
+            const updates: Update[] = [];
+            for (const [name, entry] of Object.entries(entries)) {
+              const key = yield* validateCell(name);
+              if (entry === null) {
+                updates.push({ _tag: "Remove", key });
+                nextInputs.delete(key);
+                nextFormulas.delete(key);
+              } else if ("formula" in entry) {
+                const ast = yield* parseFormulaEntry(entry.formula, options);
+                updates.push({ _tag: "Formula", key, formula: ast });
+                nextFormulas.set(key, ast);
+                nextInputs.delete(key);
+              } else {
+                updates.push({ _tag: "Input", key, value: entry });
+                nextInputs.set(key, entry);
+                nextFormulas.delete(key);
+              }
+            }
+            const result: Revision = yield* session.update(updates);
+            yield* Ref.set(state, { ...current, inputs: nextInputs, formulas: nextFormulas });
+            return { revision: result.revision, changed: toHostChanged(result.changed, "cell") };
+          }),
+        ),
+      defineName: (name, entry) =>
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const key = yield* validateDefinedName(name);
+            const current = yield* Ref.get(state);
+            const nextNamedFormulas = new Map(current.namedFormulas);
+            let update: Update;
+            if (entry === null) {
+              update = { _tag: "Remove", key };
+              nextNamedFormulas.delete(key);
+            } else if ("formula" in entry) {
+              const ast = yield* parseFormulaEntry(entry.formula, options);
+              update = { _tag: "Formula", key, formula: ast };
+              nextNamedFormulas.set(key, ast);
+            } else {
+              update = { _tag: "Input", key, value: entry };
+              nextNamedFormulas.delete(key);
+            }
+            const result: Revision = yield* session.update([update]);
+            yield* Ref.set(state, { ...current, namedFormulas: nextNamedFormulas });
+            return { revision: result.revision, changed: toHostChanged(result.changed, "cell") };
+          }),
+        ),
       getName: (name) => Effect.flatMap(validateDefinedName(name), (key) => session.get(key)),
+      insertRows: (index, count = 1) => applyStructuralEdit({ _tag: "InsertRows", index, count }),
+      deleteRows: (index, count = 1) => applyStructuralEdit({ _tag: "DeleteRows", index, count }),
+      insertColumns: (index, count = 1) =>
+        applyStructuralEdit({ _tag: "InsertColumns", index, count }),
+      deleteColumns: (index, count = 1) =>
+        applyStructuralEdit({ _tag: "DeleteColumns", index, count }),
     } satisfies SpreadsheetHost;
   });
 
@@ -245,13 +430,34 @@ export interface WorkbookHost {
     entry: Entry | null,
   ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
   readonly getName: (name: string) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
+  readonly insertRows: (
+    sheet: string,
+    index: number,
+    count?: number,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly deleteRows: (
+    sheet: string,
+    index: number,
+    count?: number,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly insertColumns: (
+    sheet: string,
+    index: number,
+    count?: number,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
+  readonly deleteColumns: (
+    sheet: string,
+    index: number,
+    count?: number,
+  ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
   readonly changes: Stream.Stream<WorkbookRevision>;
 }
 interface WorkbookState {
   readonly order: readonly string[];
   readonly names: ReadonlySet<string>;
   readonly cells: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly formulas: ReadonlyMap<string, string | Ast>;
+  readonly inputs: ReadonlyMap<string, Scalar>;
+  readonly formulas: ReadonlyMap<string, Ast>;
 }
 
 function validateSheetName(name: string): Effect.Effect<string, EvaluationFailure> {
@@ -340,6 +546,7 @@ export const createWorkbook = (
       order: initialNames,
       names: seen,
       cells: initialCells,
+      inputs: new Map(),
       formulas: new Map(),
     });
     const semaphore = yield* Effect.makeSemaphore(1);
@@ -384,6 +591,7 @@ export const createWorkbook = (
           const updates: Update[] = [];
           const nextCells = new Map<string, Set<string>>();
           for (const [sheet, keys] of current.cells) nextCells.set(sheet, new Set(keys));
+          const nextInputs = new Map(current.inputs);
           const nextFormulas = new Map(current.formulas);
           for (const [sheet, address, entry] of items) {
             if (!current.names.has(sheet))
@@ -395,19 +603,31 @@ export const createWorkbook = (
             if (entry === null) {
               updates.push({ _tag: "Remove", key });
               tracked.delete(key);
+              nextInputs.delete(key);
               nextFormulas.delete(key);
             } else if ("formula" in entry) {
-              updates.push({ _tag: "Formula", key, formula: entry.formula });
+              const ast = yield* parseFormulaEntry(entry.formula, {
+                ...options,
+                currentSheet: sheet,
+              });
+              updates.push({ _tag: "Formula", key, formula: ast });
               tracked.add(key);
-              nextFormulas.set(key, entry.formula);
+              nextFormulas.set(key, ast);
+              nextInputs.delete(key);
             } else {
               updates.push({ _tag: "Input", key, value: entry });
               tracked.add(key);
+              nextInputs.set(key, entry);
               nextFormulas.delete(key);
             }
           }
           const result: Revision = yield* session.update(updates);
-          yield* Ref.set(state, { ...current, cells: nextCells, formulas: nextFormulas });
+          yield* Ref.set(state, {
+            ...current,
+            cells: nextCells,
+            inputs: nextInputs,
+            formulas: nextFormulas,
+          });
           return {
             revision: result.revision,
             changed: toWorkbookChanged(result.changed, current.names),
@@ -415,6 +635,74 @@ export const createWorkbook = (
         }),
       );
     if (initialItems.length > 0) yield* applyBatch(initialItems);
+    const applyWorkbookStructuralEdit = (sheet: string, edit: StructuralEdit) =>
+      semaphore.withPermits(1)(
+        Effect.gen(function* () {
+          yield* validateStructuralArgs(edit.index, edit.count);
+          const current = yield* Ref.get(state);
+          if (!current.names.has(sheet))
+            return yield* Effect.fail(
+              new EvaluationFailure({ message: `Unknown sheet: ${sheet}` }),
+            );
+          const oldSheetKeys = current.cells.get(sheet) ?? new Set<string>();
+          const nextSheetCells = new Set<string>();
+          const nextInputs = new Map<string, Scalar>();
+          for (const [key, value] of current.inputs) {
+            if (oldSheetKeys.has(key)) {
+              const shifted = shiftCellKey(key, edit);
+              if (shifted !== null) {
+                nextInputs.set(shifted, value);
+                nextSheetCells.add(shifted);
+              }
+            } else {
+              nextInputs.set(key, value);
+            }
+          }
+          const sheetOrder = options.sheetOrder ?? current.order;
+          const nextFormulas = new Map<string, Ast>();
+          for (const [key, ast] of current.formulas) {
+            const formulaSheet = Option.getOrUndefined(sheetOfKey(key));
+            const rewritten = rewriteAst(ast, edit, formulaSheet, sheetOrder);
+            if (oldSheetKeys.has(key)) {
+              const shifted = shiftCellKey(key, edit);
+              if (shifted !== null) {
+                nextFormulas.set(shifted, rewritten);
+                nextSheetCells.add(shifted);
+              }
+            } else {
+              nextFormulas.set(key, rewritten);
+            }
+          }
+          const nextCells = new Map<string, ReadonlySet<string>>(current.cells);
+          nextCells.set(sheet, nextSheetCells);
+          const updates: Update[] = [];
+          for (const key of oldSheetKeys) {
+            if (!nextSheetCells.has(key)) {
+              updates.push({ _tag: "Remove", key });
+            }
+          }
+          for (const key of nextSheetCells) {
+            const value = nextInputs.get(key);
+            if (value !== undefined) {
+              updates.push({ _tag: "Input", key, value });
+            }
+          }
+          for (const [key, ast] of nextFormulas) {
+            updates.push({ _tag: "Formula", key, formula: ast });
+          }
+          const result: Revision = yield* session.update(updates);
+          yield* Ref.set(state, {
+            ...current,
+            cells: nextCells,
+            inputs: nextInputs,
+            formulas: nextFormulas,
+          });
+          return {
+            revision: result.revision,
+            changed: toWorkbookChanged(result.changed, current.names),
+          };
+        }),
+      );
     function snapshot(): Effect.Effect<ReadonlyMap<string, ReadonlyMap<string, Value>>>;
     function snapshot(sheet: string): Effect.Effect<ReadonlyMap<string, Value>, EvaluationFailure>;
     function snapshot(
@@ -504,6 +792,7 @@ export const createWorkbook = (
               order: [...current.order, name],
               names: nextNames,
               cells: nextCells,
+              inputs: current.inputs,
               formulas: current.formulas,
             };
             yield* Ref.set(state, nextState);
@@ -539,13 +828,17 @@ export const createWorkbook = (
             const removedKeys = current.cells.get(name) ?? new Set<string>();
             const nextCells = new Map(current.cells);
             nextCells.delete(name);
-            const nextFormulas = new Map<string, string | Ast>();
+            const nextInputs = new Map<string, Scalar>();
+            for (const [key, value] of current.inputs)
+              if (!removedKeys.has(key)) nextInputs.set(key, value);
+            const nextFormulas = new Map<string, Ast>();
             for (const [key, formula] of current.formulas)
               if (!removedKeys.has(key)) nextFormulas.set(key, formula);
             const nextState: WorkbookState = {
               order: nextOrder,
               names: nextNames,
               cells: nextCells,
+              inputs: nextInputs,
               formulas: nextFormulas,
             };
             yield* Ref.set(state, nextState);
@@ -589,9 +882,19 @@ export const createWorkbook = (
             const key = yield* validateDefinedName(name);
             const current = yield* Ref.get(state);
             const nextFormulas = new Map(current.formulas);
-            if (entry !== null && "formula" in entry) nextFormulas.set(key, entry.formula);
-            else nextFormulas.delete(key);
-            const result: Revision = yield* session.update([entryToUpdate(key, entry)]);
+            let update: Update;
+            if (entry === null) {
+              update = { _tag: "Remove", key };
+              nextFormulas.delete(key);
+            } else if ("formula" in entry) {
+              const ast = yield* parseFormulaEntry(entry.formula, options);
+              update = { _tag: "Formula", key, formula: ast };
+              nextFormulas.set(key, ast);
+            } else {
+              update = { _tag: "Input", key, value: entry };
+              nextFormulas.delete(key);
+            }
+            const result: Revision = yield* session.update([update]);
             yield* Ref.set(state, { ...current, formulas: nextFormulas });
             return {
               revision: result.revision,
@@ -603,6 +906,14 @@ export const createWorkbook = (
         semaphore.withPermits(1)(
           Effect.flatMap(validateDefinedName(name), (key) => session.get(key)),
         ),
+      insertRows: (sheet, index, count = 1) =>
+        applyWorkbookStructuralEdit(sheet, { _tag: "InsertRows", sheet, index, count }),
+      deleteRows: (sheet, index, count = 1) =>
+        applyWorkbookStructuralEdit(sheet, { _tag: "DeleteRows", sheet, index, count }),
+      insertColumns: (sheet, index, count = 1) =>
+        applyWorkbookStructuralEdit(sheet, { _tag: "InsertColumns", sheet, index, count }),
+      deleteColumns: (sheet, index, count = 1) =>
+        applyWorkbookStructuralEdit(sheet, { _tag: "DeleteColumns", sheet, index, count }),
       changes: session.changes.pipe(
         Stream.mapEffect((result) =>
           Effect.map(Ref.get(state), (current) => ({
