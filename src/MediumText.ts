@@ -198,6 +198,35 @@ type DateToken =
   | { readonly kind: "literal"; readonly text: string }
   | { readonly kind: "token"; readonly raw: string; readonly lower: string };
 
+function parseIsoDateTimeSerial(input: string, origin: number): Option.Option<number> {
+  const trimmed = input.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?$/.exec(
+    trimmed,
+  );
+  if (!match) return Option.none();
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4] ?? 0);
+  const minute = Number(match[5] ?? 0);
+  const second = Number(match[6] ?? 0);
+  const fracSecond = match[7] ? Number(`0.${match[7]}`) : 0;
+  if (hour >= 24 || minute >= 60 || second >= 60) return Option.none();
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() + 1 !== month ||
+    date.getUTCDate() !== day
+  )
+    return Option.none();
+  return Option.some(
+    (date.getTime() - origin) / dayMilliseconds +
+      (hour * 3600 + minute * 60 + second + fracSecond) / 86400,
+  );
+}
+
 function tokenizeDateFormat(section: string): DateToken[] {
   const tokens: DateToken[] = [];
   let i = 0;
@@ -219,13 +248,19 @@ function tokenizeDateFormat(section: string): DateToken[] {
       continue;
     }
     const rest = section.slice(i);
+    const elapsed = /^\[([hms])\1*\]/i.exec(rest);
+    if (elapsed) {
+      tokens.push({ kind: "token", raw: elapsed[0], lower: elapsed[0].toLowerCase() });
+      i += elapsed[0].length;
+      continue;
+    }
     const ampm = /^(am\/pm|a\/p)/i.exec(rest);
     if (ampm) {
       tokens.push({ kind: "token", raw: ampm[1]!, lower: ampm[1]!.toLowerCase() });
       i += ampm[1]!.length;
       continue;
     }
-    const run = /^([yMdHhms])\1*/.exec(rest);
+    const run = /^([ymdhs])\1*/i.exec(rest);
     if (run) {
       tokens.push({ kind: "token", raw: run[0], lower: run[0].toLowerCase() });
       i += run[0].length;
@@ -264,7 +299,8 @@ function formatDateSection(serial: number, section: string, origin: number): Sca
   }
   const totalWholeSeconds = Math.floor(totalScaledSeconds / scale);
   const subSecond = totalScaledSeconds % scale;
-  const date = new Date(origin + (dayPart + carryDays) * dayMilliseconds);
+  const effectiveDays = dayPart + carryDays;
+  const date = new Date(origin + effectiveDays * dayMilliseconds);
   if (!Number.isFinite(date.getTime())) return error("#VALUE!");
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth();
@@ -289,7 +325,19 @@ function formatDateSection(serial: number, section: string, origin: number): Sca
       continue;
     }
     const lower = token.lower;
-    if (lower.startsWith("y")) {
+    if (lower.startsWith("[h")) {
+      const totalHours = effectiveDays * 24 + hour24;
+      const width = lower.length - 2;
+      output += width >= 2 ? String(totalHours).padStart(width, "0") : String(totalHours);
+    } else if (lower.startsWith("[m")) {
+      const totalMinutes = (effectiveDays * 24 + hour24) * 60 + minute;
+      const width = lower.length - 2;
+      output += width >= 2 ? String(totalMinutes).padStart(width, "0") : String(totalMinutes);
+    } else if (lower.startsWith("[s")) {
+      const totalSeconds = effectiveDays * 86400 + totalWholeSeconds;
+      const width = lower.length - 2;
+      output += width >= 2 ? String(totalSeconds).padStart(width, "0") : String(totalSeconds);
+    } else if (lower.startsWith("y")) {
       output +=
         lower.length <= 2 ? String(year % 100).padStart(2, "0") : String(year).padStart(4, "0");
     } else if (lower.startsWith("d")) {
@@ -307,8 +355,11 @@ function formatDateSection(serial: number, section: string, origin: number): Sca
       const prevToken = pos > 0 ? tokens[tokenIndices[pos - 1]!] : undefined;
       const nextToken = pos + 1 < tokenIndices.length ? tokens[tokenIndices[pos + 1]!] : undefined;
       const isMinute =
-        (prevToken?.kind === "token" && prevToken.lower.startsWith("h")) ||
-        (nextToken?.kind === "token" && nextToken.lower.startsWith("s"));
+        lower.length <= 2 &&
+        ((prevToken?.kind === "token" &&
+          (prevToken.lower.startsWith("h") || prevToken.lower.startsWith("[h"))) ||
+          (nextToken?.kind === "token" &&
+            (nextToken.lower.startsWith("s") || nextToken.lower.startsWith("[s"))));
       if (isMinute) {
         output += lower.length >= 2 ? String(minute).padStart(2, "0") : String(minute);
       } else if (lower.length === 1) {
@@ -317,6 +368,8 @@ function formatDateSection(serial: number, section: string, origin: number): Sca
         output += String(month + 1).padStart(2, "0");
       } else if (lower.length === 3) {
         output += monthShort[month]!;
+      } else if (lower.length === 5) {
+        output += monthFull[month]![0]!;
       } else {
         output += monthFull[month]!;
       }
@@ -444,6 +497,15 @@ function evaluateTextFormat(rawValue: Scalar, formatText: string, options: DateO
   if (rawValue._tag === "Text") {
     const parsed = toNumber(rawValue);
     if (isError(parsed)) {
+      if (isDateTimeFormat(sections[0] ?? "")) {
+        const originOption = resolveEpoch(options);
+        if (Option.isSome(originOption)) {
+          const isoSerial = parseIsoDateTimeSerial(rawValue.value, originOption.value);
+          if (Option.isSome(isoSerial)) {
+            return evaluateTextFormat(number(isoSerial.value), formatText, options);
+          }
+        }
+      }
       if (sections.length >= 4) {
         return text(sections[3]!.replace(/@/g, rawValue.value));
       }

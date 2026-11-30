@@ -248,13 +248,79 @@ describe("MediumText", () => {
     ["TEXT", [number(-5), text('0;(0);"zero"')], "(5)"],
     ["TEXT", [number(0), text('0;(0);"zero"')], "zero"],
     ["TEXT", [text("abc"), text("0")], "abc"],
-    // TEXT date & time formats (2024-03-15 = serial 45366 in 1899-12-30 epoch)
-    ["TEXT", [number(45366), text("yyyy-mm-dd")], "2024-03-15"],
+    // TEXT date & time formats (2024-03-15 = serial 45366, 2026-07-23 = serial 46226, 2026-01-05 = serial 46027)
+    ["TEXT", [number(46226), text("mm/dd/yyyy")], "07/23/2026"],
+    ["TEXT", [number(46226), text("m/d/yyyy")], "7/23/2026"],
+    ["TEXT", [number(46027), text("mm/dd/yyyy")], "01/05/2026"],
+    ["TEXT", [number(46027), text("m/d/yyyy")], "1/5/2026"],
     ["TEXT", [number(45366), text("mm/dd/yy")], "03/15/24"],
+    ["TEXT", [number(45366), text("yyyy-mm-dd")], "2024-03-15"],
+    ["TEXT", [number(46226), text("dd/mm/yyyy")], "23/07/2026"],
+    ["TEXT", [number(46226), text("yyyy/mm/dd")], "2026/07/23"],
+    ["TEXT", [number(46027), text("mmm dd, yyyy")], "Jan 05, 2026"],
     ["TEXT", [number(45366), text("mmm d, yyyy")], "Mar 15, 2024"],
+    ["TEXT", [number(46027), text("mmmm d, yyyy")], "January 5, 2026"],
+    ["TEXT", [number(46226), text("dddd, mmmm d, yyyy")], "Thursday, July 23, 2026"],
+    ["TEXT", [number(46226), text("ddd, mmm dd, yy")], "Thu, Jul 23, 26"],
+    ["TEXT", [number(46226), text("mmmmm")], "J"],
+    // Uppercase & mixed-case date/time format codes
+    ["TEXT", [number(46226), text("MM/DD/YYYY")], "07/23/2026"],
+    ["TEXT", [number(46226), text("YYYY-MM-DD")], "2026-07-23"],
+    ["TEXT", [number(46027), text("MMM DD, YYYY")], "Jan 05, 2026"],
+    ["TEXT", [number(45366.62853009259), text("HH:MM:SS")], "15:05:05"],
+    // Time formats & AM/PM edge cases (midnight, noon, afternoon)
     ["TEXT", [number(45366.62853009259), text("hh:mm:ss")], "15:05:05"],
+    ["TEXT", [number(45366.62853009259), text("h:mm")], "15:05"],
+    ["TEXT", [number(45366.62853009259), text("hh:mm")], "15:05"],
+    ["TEXT", [number(45366.62853009259), text("hh:mm:ss AM/PM")], "03:05:05 PM"],
     ["TEXT", [number(45366.62853009259), text("h:mm AM/PM")], "3:05 PM"],
-    ["TEXT", [number(45366 + 0.5), text("yyyy-mm-dd hh:mm:ss")], "2024-03-15 12:00:00"],
+    ["TEXT", [number(45366), text("hh:mm:ss AM/PM")], "12:00:00 AM"],
+    ["TEXT", [number(45366 + 0.5), text("hh:mm:ss AM/PM")], "12:00:00 PM"],
+    ["TEXT", [number(45366 + (9 * 3600 + 4 * 60 + 7) / 86400), text("h:mm")], "9:04"],
+    ["TEXT", [number(45366 + (9 * 3600 + 4 * 60 + 7) / 86400), text("hh:mm")], "09:04"],
+    [
+      "TEXT",
+      [number(45366 + (9 * 3600 + 4 * 60 + 7) / 86400), text("hh:mm:ss am/pm")],
+      "09:04:07 am",
+    ],
+    // Context-sensitive m/mm disambiguation (both month mm and minute mm in same format)
+    [
+      "TEXT",
+      [number(46226 + (14 * 3600 + 9 * 60 + 3) / 86400), text("yyyy-mm-dd hh:mm:ss")],
+      "2026-07-23 14:09:03",
+    ],
+    [
+      "TEXT",
+      [number(46226 + (14 * 3600 + 9 * 60 + 3) / 86400), text("mm/dd/yyyy hh:mm")],
+      "07/23/2026 14:09",
+    ],
+    [
+      "TEXT",
+      [number(46226 + (14 * 3600 + 9 * 60 + 3) / 86400), text("hh:mm mm/dd/yyyy")],
+      "14:09 07/23/2026",
+    ],
+    ["TEXT", [number((9 * 60 + 5) / 86400), text("mm:ss")], "09:05"],
+    ["TEXT", [number((9 * 60 + 5) / 86400), text("m:s")], "9:5"],
+    [
+      "TEXT",
+      [number(46226 + (14 * 3600 + 9 * 60 + 3) / 86400), text('hh "hr" mm "min"')],
+      "14 hr 09 min",
+    ],
+    // mmm / mmmm remain month even adjacent to h or s
+    ["TEXT", [number(46226 + (14 * 3600 + 9 * 60) / 86400), text("h mmm")], "14 Jul"],
+    // Elapsed time & midnight rollover & ISO string input
+    ["TEXT", [number(1.5), text("[h]:mm:ss")], "36:00:00"],
+    [
+      "TEXT",
+      [number(45366 + (23 * 3600 + 59 * 60 + 59.9) / 86400), text("yyyy-mm-dd hh:mm:ss")],
+      "2024-03-16 00:00:00",
+    ],
+    ["TEXT", [text("2026-07-23"), text("mm/dd/yyyy")], "07/23/2026"],
+    [
+      "TEXT",
+      [text("2026-07-23 14:09:03"), text("mm/dd/yyyy hh:mm:ss AM/PM")],
+      "07/23/2026 02:09:03 PM",
+    ],
   ];
 
   it.each(textCases)("evaluates %s(%j) = %j", (name, args, expected) => {
