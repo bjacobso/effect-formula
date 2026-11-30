@@ -1,34 +1,29 @@
 import { Option } from "effect";
 import { matchesCriterion } from "./Criterion.js";
+import { average, dispersion } from "./Statistics.js";
 import type { Scalar, Value } from "./Value.js";
 import { error, isError, number, scalar } from "./Value.js";
 
+function headerIndex(headers: readonly Scalar[], label: Scalar): number {
+  if (label._tag !== "Text") return -1;
+  const wanted = label.value.toLowerCase();
+  return headers.findIndex(
+    (header) => header._tag === "Text" && header.value.toLowerCase() === wanted,
+  );
+}
 function fieldIndex(headers: readonly Scalar[], field: Scalar): number {
-  if (field._tag === "Number") return Number.isInteger(field.value) ? field.value - 1 : -1;
-  if (field._tag === "Text")
-    return headers.findIndex(
-      (header) =>
-        header._tag === "Text" && header.value.toLowerCase() === field.value.toLowerCase(),
-    );
-  return -1;
+  if (field._tag === "Number") return Math.trunc(field.value) - 1;
+  return headerIndex(headers, field);
 }
 function numeric(name: string, values: readonly number[]): Scalar {
-  if (name === "DCOUNT") return number(values.length);
   if (name === "DSUM") return number(values.reduce((a, b) => a + b, 0));
-  if (name === "DPRODUCT") return number(values.reduce((a, b) => a * b, 1));
-  if (name === "DMIN") return number(values.length ? Math.min(...values) : 0);
-  if (name === "DMAX") return number(values.length ? Math.max(...values) : 0);
-  if (name === "DAVERAGE")
-    return values.length
-      ? number(values.reduce((a, b) => a + b, 0) / values.length)
-      : error("#DIV/0!");
+  if (name === "DPRODUCT") return number(values.length ? values.reduce((a, b) => a * b, 1) : 0);
+  if (name === "DMIN") return number(values.length ? values.reduce((a, b) => Math.min(a, b)) : 0);
+  if (name === "DMAX") return number(values.length ? values.reduce((a, b) => Math.max(a, b)) : 0);
+  if (name === "DAVERAGE") return values.length ? number(average(values)) : error("#DIV/0!");
   const sample = name === "DSTDEV" || name === "DVAR";
   if (values.length < (sample ? 2 : 1)) return error("#DIV/0!");
-  const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  const variance =
-    values.reduce((sum, value) => sum + (value - mean) ** 2, 0) /
-    (values.length - (sample ? 1 : 0));
-  return number(name.startsWith("DSTDEV") ? Math.sqrt(variance) : variance);
+  return number(dispersion(values, sample, name.startsWith("DSTDEV")));
 }
 
 const names = new Set([
@@ -49,10 +44,14 @@ export function smallDatabase(name: string, args: readonly Value[]): Option.Opti
   return names.has(name) ? Option.some(evaluateDatabase(name, args)) : Option.none();
 }
 function evaluateDatabase(name: string, args: readonly Value[]): Value {
-  if (args.length !== 3 || args[0]?._tag !== "Range" || args[2]?._tag !== "Range")
-    return error("#VALUE!");
-  const database = args[0].rows;
-  const criteria = args[2].rows;
+  if (args.length !== 3) return error("#VALUE!");
+  const databaseArg = args[0]!;
+  const criteriaArg = args[2]!;
+  if (isError(databaseArg)) return databaseArg;
+  if (isError(criteriaArg)) return criteriaArg;
+  if (databaseArg._tag !== "Range" || criteriaArg._tag !== "Range") return error("#VALUE!");
+  const database = databaseArg.rows;
+  const criteria = criteriaArg.rows;
   const headers = database[0];
   const criterionHeaders = criteria[0];
   if (
@@ -69,7 +68,9 @@ function evaluateDatabase(name: string, args: readonly Value[]): Value {
   const selected = field._tag === "Blank" && fieldIsOptional ? -1 : fieldIndex(headers, field);
   if (selected < 0 && !(field._tag === "Blank" && fieldIsOptional)) return error("#VALUE!");
   if (selected >= headers.length) return error("#VALUE!");
-  const criteriaColumns = criterionHeaders.map((header) => fieldIndex(headers, header));
+  const criterionHeaderError = criterionHeaders.find(isError);
+  if (criterionHeaderError) return criterionHeaderError;
+  const criteriaColumns = criterionHeaders.map((header) => headerIndex(headers, header));
   if (criteriaColumns.some((index) => index < 0 || index >= headers.length))
     return error("#VALUE!");
   const matches = database
@@ -95,7 +96,12 @@ function evaluateDatabase(name: string, args: readonly Value[]): Value {
         ? matches.length
         : matches.filter((row) => row[selected]!._tag !== "Blank").length,
     );
-  if (name === "DCOUNT" && selected < 0) return number(matches.length);
+  if (name === "DCOUNT")
+    return number(
+      selected < 0
+        ? matches.length
+        : matches.filter((row) => row[selected]!._tag === "Number").length,
+    );
   const values: number[] = [];
   for (const row of matches) {
     const value = row[selected]!;
