@@ -56,7 +56,7 @@ Status: in progress. The first executable slice is implemented; the checklist be
 - [x] Add a shared criterion matcher and `COUNTIF`, `SUMIF`, and `AVERAGEIF`; support host function profiles that register, override, and remove names.
 - [x] Provide implementation paths and passing examples for all 110 listed Small Group functions and all 31 tracked nonfunction entries.
 - [ ] Complete ODF 5.8 reference syntax. Sheet-qualified references and bounded whole-row/column ranges work; cross-sheet spans, external IRI sources, and subtable locators remain.
-- [ ] Audit date epochs, locale and time zone behavior, volatile recalculation, finance solver bounds, and lookup matching.
+- [ ] Audit remaining host-defined date/time behaviors (local time zones, volatile recalculation for `NOW`/`TODAY`), locale-dependent `VALUE` parsing, and `ROWS`/`COLUMNS` single-cell error references. Date epochs, finance solver bounds, lookup matching, database functions, and core math/text/stats/logical/info functions have completed section-level audits (100/110 Small Group functions `verified`).
 - [ ] Audit criterion matching against host wildcard, regular-expression, and whole-cell settings before a conformance claim.
 - [ ] Expand examples into boundary, error, type, reference, and locale cases for every required function and operator; review all general evaluator provisions.
 - [ ] Audit each tracked requirement against the full normative section before moving it to `verified`.
