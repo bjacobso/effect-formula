@@ -97,7 +97,15 @@ export const memory = (values: ReadonlyMap<string, Value>) =>
       Effect.succeed(values.get(key) ?? error(key.startsWith("name:") ? "#NAME?" : "#REF!")),
   });
 export type { CriterionMode, CriterionOptions };
+/** Evaluation rules. HyperFormula mode follows HyperFormula where it departs from OpenFormula. */
+export type Compatibility = "openformula" | "hyperformula";
 export interface EvalOptions extends DateOptions {
+  /**
+   * In "hyperformula" mode, Blank compares as the other operand's empty value (0, "", or
+   * FALSE), and `name:` references are direct values rather than references in numeric
+   * aggregates, so their Text converts or gives `#VALUE!`.
+   */
+  readonly compatibility?: Compatibility;
   readonly maxSteps?: number;
   readonly maxRangeCells?: number;
   readonly grid?: GridBounds;
@@ -234,6 +242,9 @@ export function offsetReferenceKeys(
     ),
   );
 }
+/** In HyperFormula mode a named expression holding a scalar is a value, not a reference. */
+export const isNamedValue = (node: Ast, compatibility?: Compatibility): boolean =>
+  compatibility === "hyperformula" && node._tag === "Reference" && node.key.startsWith("name:");
 function compareScalars(left: Scalar, right: Scalar): number {
   if (left._tag === "Blank" && right._tag === "Blank") return 0;
   const coerceBlank = (other: Scalar): Scalar => {
@@ -547,10 +558,11 @@ function evaluateBuiltIn(name: string, args: readonly Value[], options: EvalOpti
       const chars = Array.from(haystack.value);
       const index = Math.trunc(start.value) - 1;
       if (index < 0 || index > chars.length) return error("#VALUE!");
-      const position = chars.slice(index).join("").indexOf(needle.value);
+      const rest = chars.slice(index).join("");
+      const position = rest.indexOf(needle.value);
       return position < 0
         ? error("#VALUE!")
-        : number(index + Array.from(chars.slice(index).join("").slice(0, position)).length + 1);
+        : number(index + Array.from(rest.slice(0, position)).length + 1);
     }
     case "REPT": {
       if (args.length !== 2) return error("#VALUE!");
@@ -1086,7 +1098,7 @@ export function evaluateWithServices<E, R, ER, RR>(
               return error("#VALUE!");
             const referenceArguments = node.args.map(
               (arg) =>
-                arg._tag === "Reference" ||
+                (arg._tag === "Reference" && !isNamedValue(arg, options.compatibility)) ||
                 arg._tag === "Range" ||
                 (arg._tag === "Binary" && arg.operator === "!"),
             );

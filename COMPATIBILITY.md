@@ -13,5 +13,20 @@ This project implements an independent subset of [OpenFormula 1.4](https://docs.
 | ODF Small Group | Incomplete | All 141 tracked entries have passing samples; **135/141** obligations (104 functions + all 31 non-function obligations) are `verified` (`conformance/audits.json`), and 6 functions remain `sampled`. Full ODF reference syntax, host-defined locale/timezone behavior, and general evaluator provisions remain gaps. |
 | Dialect formatting | Project behavior | `formatFormula(ast, { dialect })` pretty-prints ASTs with minimal parentheses and translates between `"openformula"` and `"excel"` dialects. |
 | Excel compatibility | Partial | Explicit comma-argument parse option; no Excel compatibility claim. |
+| HyperFormula compatibility | Production subset | `compatibility: "hyperformula"` matches the recorded production corpus below. Other HyperFormula behavior is not claimed. |
 
 The cases in `conformance/rules.json` run through `test/conformance.test.ts`; the group examples run through `test/openformula-cases.test.ts`. Host behavior is tested in `test/adapters.test.ts`. Run `pnpm conformance:report` for the group status or `pnpm check` for all passing checks. Differential comparisons against other engines are diagnostic only.
+
+## Production formula parity
+
+`test/production-formula.fixtures.ts` contains the supplied production expressions sampled on 2026-10-13 with synthetic answers and recorded HyperFormula results. `test/production-formula.test.ts` runs the original comma-separated expressions through one-shot evaluation (browser-style name binding) and stored session formulas (server-style binding). It also tests a dependent quiz total registered before its score formulas and recalculation after answer changes.
+
+The test host binds omitted answers to Blank, joins multi-select arrays with commas, converts canonical safe integer strings to Number, and preserves other strings, including leading-zero identifiers, long account numbers, and ISO dates. This policy covers the supplied inputs; the application's `convertValue` implementation was not supplied, so these checks do not establish general input-conversion parity. Bare `null` remains a named reference: browser mode binds it to Blank, while server mode leaves it unresolved, preserving the recorded `#NAME?` differences. These modes model binding and evaluation styles, not browser or server runtimes.
+
+The suite evaluates with `compatibility: "hyperformula"`, and all 201 expectation checks pass. Both OpenFormula 1.4 (§6.4.7–6.4.9) and HyperFormula coerce Blank to the other operand's empty value (`0`, `""`, or `FALSE`) during comparisons. `compatibility: "hyperformula"` additionally adjusts named-reference handling in numeric aggregates:
+
+| Rule | Default (OpenFormula) | `compatibility: "hyperformula"` |
+| --- | --- | --- |
+| `name:` references in `SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, and NumberSequence functions | References: Text and Boolean values are ignored. | Direct values: numeric Text converts and other Text gives `#VALUE!`. Cell references and ranges keep reference rules. |
+
+Without the mode, three fixture cases (six checks across both binding modes) return the OpenFormula results instead. `SEARCH` is available in both modes. The ordinary test suite can still record a future difference as a named `it.fails` gap; an unexpected parity pass then fails the suite until the gap entry is removed. Run `pnpm conformance:production` for the strict gate, which treats any recorded gap as a failure. `pnpm conformance` includes the production suite alongside the standards samples. This corpus does not establish complete HyperFormula compatibility.

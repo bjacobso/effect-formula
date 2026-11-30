@@ -99,13 +99,10 @@ function compileWildcardPattern(pattern: string): RegExp {
   let regex = "";
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i]!;
-    if (ch === "~") {
-      if (i + 1 < chars.length) {
-        regex += escapeRegExpChar(chars[i + 1]!);
-        i++;
-      } else {
-        regex += "~";
-      }
+    const next = chars[i + 1];
+    if (ch === "~" && (next === "?" || next === "*" || next === "~")) {
+      regex += escapeRegExpChar(next);
+      i++;
     } else if (ch === "*") {
       regex += ".*?";
     } else if (ch === "?") {

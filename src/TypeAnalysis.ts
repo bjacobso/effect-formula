@@ -2,6 +2,7 @@ import { Effect, Option } from "effect";
 import type { FormulaAnalysisOptions } from "./Analysis.js";
 import {
   type FunctionRegistryService,
+  isNamedValue,
   offsetReferenceKeys,
   rangeKeys,
   referenceKeys,
@@ -361,7 +362,9 @@ export const analyzeFormulaTypes = (
       let unknown = false;
       for (const [index, arg] of args.entries()) {
         const argPath = `${path}.args[${offset + index}]`;
-        const referenced = arg._tag === "Reference" || arg._tag === "Range";
+        const referenced =
+          (arg._tag === "Reference" && !isNamedValue(arg, options.compatibility)) ||
+          arg._tag === "Range";
         let candidates: readonly (readonly FormulaType[])[];
         if (arg._tag === "Range") {
           const cells = rangeKeys(arg.start, arg.end, options.maxRangeCells ?? 10000, options.grid);
@@ -584,15 +587,14 @@ export const analyzeFormulaTypes = (
                 "A range cannot be used as a scalar",
               );
             return unique(
-              types.map(
-                (type): FormulaType =>
-                  type === "Error" || type === "Unknown"
-                    ? type
-                    : type === "Range" && !dimension
-                      ? "Error"
-                      : node.name === "T"
-                        ? "Text"
-                        : "Number",
+              types.map((type): FormulaType =>
+                type === "Error" || type === "Unknown"
+                  ? type
+                  : type === "Range" && !dimension
+                    ? "Error"
+                    : node.name === "T"
+                      ? "Text"
+                      : "Number",
               ),
             );
           }

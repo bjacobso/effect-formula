@@ -552,9 +552,11 @@ export const createWorkbook = (
             yield* syncSheetOrder(nextState.order);
             const updates: Update[] = [
               ...[...removedKeys].map((key): Update => ({ _tag: "Remove", key })),
-              ...[...nextFormulas].map(
-                ([key, formula]): Update => ({ _tag: "Formula", key, formula }),
-              ),
+              ...[...nextFormulas].map(([key, formula]): Update => ({
+                _tag: "Formula",
+                key,
+                formula,
+              })),
             ];
             const result = yield* session
               .update(updates)

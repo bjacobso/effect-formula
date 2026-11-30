@@ -275,6 +275,7 @@ formula text -> dialect/parser -> typed AST -> evaluator -> tagged Value
 - **ODF 1.4 Small Group**: **135/141** obligations `verified`, **6** `sampled`, **0** failing, **0** missing (`conformance/audits.json`). Every listed Small Group function, operator, syntax, conversion, and limit entry has passing executable coverage. Full Small Group conformance is not claimed until the remaining 6 host/edge-gated obligations complete audit.
 - **ODF 1.4 Medium Group & modern functions**: 80 Medium & modern functions are wired end-to-end across `Engine`, `TypeAnalysis`, and `TypedFormula` — including `XLOOKUP`, `IFS`, `SWITCH`, `IFNA`, `XOR`, `SUMIFS`, `COUNTIFS`, `AVERAGEIFS`, `MAXIFS`, `MINIFS`, `ROUNDUP`, `ROUNDDOWN`, `FLOOR`, `CEILING`, `SIGN`, `MEDIAN`, `PERCENTILE`, `EDATE`, `EOMONTH`, `DAYS`, `WORKDAY`, `NETWORKDAYS`, `CONCATENATE`, `SEARCH`, `TEXT`, `ADDRESS`, `ROW`, `COLUMN`, `INDIRECT`, and `OFFSET` (`test/medium-modules.test.ts`, `test/medium-integration.test.ts`).
 - **Effect-native observability, streams & formatting**: `FormulaSession`, `SpreadsheetHost`, `FormHost`, and `WorkbookHost` expose a reactive `changes` `Stream` backed by Effect `PubSub` and emit tracing spans (`effect-formula.session.update`, `effect-formula.session.recalculateVolatile`); `formatFormula(ast, { dialect })` pretty-prints and translates ASTs between OpenFormula and Excel dialects.
+- **HyperFormula compatibility mode**: pass `{ compatibility: "hyperformula" }` to `evaluate`, `createSession`, host adapters, or type analysis to treat `name:` references as direct values in numeric aggregates (validated against 201 production formula parity checks in [COMPATIBILITY.md](COMPATIBILITY.md)).
 - **Excel dialect**: pass `{ dialect: "excel" }` for comma-separated arguments. Full Excel compatibility is not claimed.
 
 See [SPEC.md](SPEC.md), [COMPATIBILITY.md](COMPATIBILITY.md), [PLAN.md](PLAN.md), and [conformance/README.md](conformance/README.md) for full details.
@@ -285,7 +286,7 @@ See [SPEC.md](SPEC.md), [COMPATIBILITY.md](COMPATIBILITY.md), [PLAN.md](PLAN.md)
 
 ```bash
 pnpm install             # Install dependencies (Node 22+)
-pnpm check               # Typecheck, run full Vitest suite, Biome lint, and build
+pnpm check               # Typecheck, run full Vitest suite, oxlint, oxfmt check, and build
 pnpm conformance:report  # Print ODF 1.4 Small Group verification coverage
 pnpm bench               # Run large-range, fan-out, and incremental update benchmarks
 ```
