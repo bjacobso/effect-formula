@@ -2,11 +2,22 @@
   "name": "effect-formula",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Effect-native spreadsheet-style formula engine",
+  "keywords": [
+    "effect",
+    "formula",
+    "spreadsheet",
+    "openformula",
+    "excel",
+    "typescript",
+    "schema"
+  ],
   "type": "module",
   "sideEffects": false,
   "files": [
     "dist",
+    "LICENSE",
     "README.md",
     "SPEC.md",
     "COMPATIBILITY.md",

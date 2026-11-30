@@ -1,134 +1,116 @@
 # effect-formula
 
-An Effect-first TypeScript formula engine for products that need spreadsheet-style calculations. A spreadsheet can supply cells and ranges; a form builder can supply fields and records. Both use the same parser, value model, function registry, and evaluator.
+An Effect-native TypeScript formula engine for spreadsheets, workbooks, and form builders. One parser, value model, function registry, static analyzer, and reactive recalculation session powers both cell grids (`=SUM(A1:A5)`) and named form fields (`=IF([quantity]>0;[price]*[quantity];0)`).
 
-This repository contains a working engine and a growing OpenFormula compatibility corpus. [SPEC.md](SPEC.md) defines its behavior and limits; [PLAN.md](PLAN.md) tracks the remaining work.
+- **Effect-first architecture**: host reference resolvers, custom functions, typed operational failures, and structured cancellation compose as standard Effect services and layers. Formula errors (`#DIV/0!`, `#REF!`, `#NAME?`) stay tagged formula values rather than Effect failures.
+- **UI-independent hosts**: built-in `workbook()`, `spreadsheet()`, and `form()` adapters over a shared incremental `FormulaSession`.
+- **Schema-backed safety**: `typedFormula` builds and strictly checks formulas against `effect/Schema` contracts; `analyzeFormulaTypes` and `analyzeFormulaGraph` infer result categories and detect cycles statically with UTF-16 source spans.
+- **Measured OpenFormula compatibility**: **135/141** ODF 1.4 Small Group obligations verified with zero failures, plus growing Medium Group modules.
 
-## Direction
+> Requires **Node 22+**. Default dialect uses semicolons (`;`) between arguments; pass `{ dialect: "excel" }` for comma-separated calls.
 
-- Build a small, usable formula language first, then expand measured compatibility.
-- Keep evaluation independent of any particular grid or form UI. Hosts resolve references and control updates.
-- Use Effect for typed failures, host services, cancellation, and resource control. Formula errors such as `#DIV/0!` remain formula values, not Effect failures.
-- Make semantics and supported functions explicit. “Excel-like” is a usability goal, not a claim of full Excel compatibility.
+---
 
-Supported examples include `=SUM(A1:A5)` in a spreadsheet and `=IF([quantity]>0;[price]*[quantity];0)` in a form. The default dialect uses semicolons between function arguments. Pass `{ dialect: "excel" }` to parse comma-separated calls.
+## Quickstart
 
-## Use
-
-Requires Node 22 or newer. Run `pnpm install` and `pnpm check` to build and verify the package.
+Evaluate a formula in one shot using `parse` and `evaluate` with Effect service layers (`memory` for references, `emptyFunctions` for the built-in function set):
 
 ```ts
-import { Effect, Layer } from "effect"
-import { createSession, emptyFunctions, memory, number } from "effect-formula"
+import { Effect, Layer } from "effect";
+import { emptyFunctions, evaluate, memory, number, parse } from "effect-formula";
 
-const services = Layer.merge(memory(new Map()), emptyFunctions)
-const session = await Effect.runPromise(createSession().pipe(Effect.provide(services)))
+const services = Layer.merge(
+  memory(
+    new Map([
+      ["cell:A1", number(10)],
+      ["cell:A2", number(20)],
+      ["cell:A3", number(12)],
+    ]),
+  ),
+  emptyFunctions,
+);
 
-await Effect.runPromise(session.update([
-  { _tag: "Input", key: "field:quantity", value: number(3) },
-  { _tag: "Input", key: "field:price", value: number(12) },
-  { _tag: "Formula", key: "field:total", formula: "=[quantity]*[price]" },
-]))
+const program = Effect.gen(function* () {
+  const ast = yield* parse("=SUM(A1:A3)*2");
+  return yield* evaluate(ast);
+}).pipe(Effect.provide(services));
 
-console.log(await Effect.runPromise(session.get("field:total")))
-// { _tag: "Number", value: 36 }
+const result = await Effect.runPromise(program);
+// { _tag: "Number", value: 84 }
 ```
 
-For one-shot evaluation, use `parse` and `evaluate` with a `ReferenceResolver` and `FunctionRegistry` layer. `memory(map)` and `emptyFunctions` provide simple defaults. Reference keys use `cell:A1` and `field:quantity`. `session.update` accepts a batch of `Input`, `Formula`, and `Remove` operations; its result includes a revision and changed values. The session serializes updates and accepts asynchronous reference resolvers.
+---
 
-### Inspect formula inputs
+## Host adapters: `workbook()`, `spreadsheet()`, and `form()`
 
-`parse` returns an AST through Effect. `formulaInputs` walks that AST and returns the canonical keys a formula may read. It expands ranges into cells and includes references in every conditional branch.
+Host adapters wrap `createSession` with ergonomic, atomic batch APIs.
+
+### Multi-sheet `workbook()`
+
+`workbook()` manages ordered sheets, named expressions (`defineName` / `getName`), cross-sheet 3D range spans (`['Q1'.A1:'Q3'.A1]`), and explicit volatile recalculation (`recalculateVolatile()`):
 
 ```ts
-import { Effect, Schema } from "effect"
-import { analyzeFormulaTypes, formulaInputSchema, formulaInputs, parse } from "effect-formula"
+import { Effect } from "effect";
+import { number, workbook } from "effect-formula";
 
-const ast = await Effect.runPromise(parse("=[price]*[quantity]", { captureSpans: true }))
-const inputs = await Effect.runPromise(formulaInputs(ast))
-// ["field:price", "field:quantity"]
+let now = Date.UTC(2026, 0, 1);
 
-const schema = await Effect.runPromise(formulaInputSchema(ast, {
-  "field:price": Schema.Number,
-  "field:quantity": Schema.Number,
-}))
-const values = await Effect.runPromise(Schema.decodeUnknown(schema)({
-  "field:price": 12,
-  "field:quantity": 3,
-}))
+const wb = await Effect.runPromise(
+  workbook(
+    {
+      Q1: { A1: number(100) },
+      Q2: { A1: number(150) },
+      Q3: { A1: number(200) },
+      Summary: {
+        A1: { formula: "=SUM(['Q1'.A1:'Q3'.A1])" },
+        A2: { formula: "=A1*TAX_RATE" },
+        A3: { formula: "=TODAY()" },
+      },
+    },
+    { dateEpoch: "1970-01-01", clock: () => new Date(now) },
+  ),
+);
 
-const analysis = await Effect.runPromise(analyzeFormulaTypes(ast, {
-  "field:price": "Number",
-  "field:quantity": "Number",
-}))
-// { types: ["Number"], diagnostics: [] }
+await Effect.runPromise(wb.defineName("TAX_RATE", number(0.1)));
+await Effect.runPromise(wb.get("Summary", "A1")); // { _tag: "Number", value: 450 }
+await Effect.runPromise(wb.get("Summary", "A2")); // { _tag: "Number", value: 45 }
+
+// Advance the clock and recalculate volatile formulas (NOW, TODAY, RAND, RANDBETWEEN)
+now = Date.UTC(2026, 0, 2);
+const tick = await Effect.runPromise(wb.recalculateVolatile());
+tick.changed.get("Summary")?.get("A3"); // { _tag: "Number", value: 20455 }
 ```
 
-The host supplies a schema for every referenced key. `analyzeFormulaTypes` separately uses host-declared value categories to analyze literals, references, arithmetic, comparisons, `IF`, `IFERROR`, `CHOOSE`, numeric aggregates, and functions with known signatures. It returns possible result categories and diagnostics; a Text reference in arithmetic may convert or fail, while an invalid Text literal definitely fails. Numeric aggregates use the engine's direct-value and reference conversion rules, and inspect declared types of cells in ranges. `AVERAGE` can return an Error when no Number is present. It narrows known choices and includes all possible branches for dynamic choices. Because arithmetic can fail from values such as division by zero, an `IFERROR` fallback remains possible unless the first argument is a known successful literal. Functions without a signature and undeclared references return `Unknown`. With `captureSpans: true`, each AST node and type diagnostic has a source span. Offsets are zero-based UTF-16 positions in the original formula, including any leading `=`; the end is exclusive. Parsing without this option keeps the existing compact AST shape. This pass does not replace runtime validation or evaluation. The generated schema validates the host's input object; the host still converts accepted inputs into tagged formula values before evaluation. Whole-row and whole-column ranges require `{ grid: { rows, columns } }` in the third analysis argument or in `formulaInputs` options. Unexpandable ranges fail with `FormulaAnalysisError` in input and graph analysis.
+### `spreadsheet()` and `form()`
 
-For several formulas, `analyzeFormulaGraph` resolves formula references in dependency order and passes each formula's possible types to its dependents:
+Use `spreadsheet()` for single-sheet A1 grids (with `defineName` support) and `form(fields)` for declared, case-sensitive form fields (unknown fields evaluate to `#REF!`):
 
 ```ts
-import { Effect } from "effect"
-import { analyzeFormulaGraph, parseSync } from "effect-formula"
+import { Effect } from "effect";
+import { form, number, spreadsheet } from "effect-formula";
 
-const formulas = new Map([
-  ["field:subtotal", parseSync("=[price]*[quantity]", { captureSpans: true })],
-  ["field:total", parseSync("=[subtotal]+[tax]", { captureSpans: true })],
-])
-const graph = await Effect.runPromise(analyzeFormulaGraph(formulas, {
-  "field:price": "Number",
-  "field:quantity": "Number",
-  "field:tax": "Number",
-}))
-// graph.formulas.get("field:total")?.types is ["Number"]
+const sheet = await Effect.runPromise(spreadsheet());
+await Effect.runPromise(sheet.set({ A1: number(2), B1: { formula: "=A1*3" } }));
+await Effect.runPromise(sheet.get("B1")); // { _tag: "Number", value: 6 }
+
+const builder = await Effect.runPromise(form(["price", "quantity", "total"]));
+await Effect.runPromise(
+  builder.set({
+    price: number(12),
+    quantity: number(3),
+    total: { formula: "=[price]*[quantity]" },
+  }),
+);
+await Effect.runPromise(builder.get("total")); // { _tag: "Number", value: 36 }
 ```
 
-The result includes dependencies and cycles. A cycle gives its members an `Error` result and a diagnostic. Analysis includes references in every branch, so it may report a cycle that runtime `IF` skips. Function results without signatures remain `Unknown`. Range expansion uses the same grid and size limits as `formulaInputs`.
-
-### Typed formula preview
-
-`typedFormula` builds the same AST that `parseSync` produces. Field declarations use plain `Schema.Number`, `Schema.String`, or `Schema.Boolean`; other schemas produce partial checker coverage. The builder checks field names, operands, and custom function arguments in TypeScript. `check` applies a strict subset of those rules to user-entered strings and reports UTF-16 source spans.
+Use `createWorkbook`, `createSpreadsheet`, or `createForm` with `configureFunctions` to register custom Effect functions, override built-ins, or remove functions (removed names evaluate to `#NAME?`):
 
 ```ts
-import { Effect, Schema } from "effect"
-import { defineFormulaFunction, memory, typedFormula } from "effect-formula"
+import { Effect } from "effect";
+import { configureFunctions, createSpreadsheet, number } from "effect-formula";
 
-const triple = defineFormulaFunction("TRIPLE", [Schema.Number] as const, Schema.Number,
-  ([value]) => Effect.succeed(value * 3))
-const f = typedFormula({ price: Schema.Number, quantity: Schema.Number,
-  discounted: Schema.Boolean }, [triple])
-
-const product = f.multiply(f.ref("price"), f.ref("quantity"))
-const built = f.if(f.ref("discounted"), f.call(triple, product), product)
-const entered = f.parse("=IF([discounted];TRIPLE([price]*[quantity]);[price]*[quantity])")
-const result = f.check(entered, Schema.Number)
-// result.passed === true; built.ast and entered evaluate through the same engine
-const inputs = await Effect.runPromise(f.decodeInputs({ price: 12, quantity: 3,
-  discounted: true }))
-const value = await Effect.runPromise(f.evaluate(built.ast).pipe(Effect.provide(memory(inputs))))
-// value is { _tag: "Number", value: 108 }
-```
-
-`decodeInputs` and `decodeCells` validate provided host fields or cells and convert them to tagged formula values for `memory`. Registered functions validate their arguments and return value against their schemas at runtime. `f.evaluate` and `f.createSession` preserve custom functions' Effect errors and required services. Declare output fields or cells in the contract before using the typed session: it checks each formula against its destination schema and validates every input update. A failed batch leaves the prior revision intact. The general `evaluate`, `createSession`, and host adapters continue to use the existing `FunctionRegistry` service for ordinary formulas.
-
-Strict checking supports literals, declared references, numeric operators and ranges, comparisons, three-argument `IF`, registered functions, and selected built-ins (`TRUE`, `FALSE`, `PI`, `NA`, `ABS`, `SUM`, `AVERAGE`, `MIN`, `MAX`). Declare cell schemas through the third `typedFormula` argument, for example `{ cells: { A1: Schema.Number, A2: Schema.Number } }`, before checking `=SUM(A1:A2)`. Unknown references, unsupported functions or schemas, and mismatched results prevent a pass. Formula errors such as division by zero remain possible values. Other built-ins and range operations receive partial coverage until their rules are added.
-
-OpenFormula references such as `[Sales.A1]`, `['Sales West'.A1]`, `[Sales.A1:.B2]`, `[Sales.A:.B]`, and `[Sales.1:.2]` use keys like `cell:Sales!A1` and `cell:Sales%20West!A1`. Pass `{ grid: { rows, columns } }` to `evaluate` or `createSession` when using whole rows or columns; expansion also obeys `maxRangeCells`. A formula stored at `cell:Sales!B1` resolves local `[.A1]` and `A1` against `Sales`. Cross-sheet range spans and external IRI references are not supported yet.
-
-Reference geometry helpers such as `rangeKeys` return `Option`: `Some` contains cell keys, while `None` means the address is invalid or exceeds the configured range limit. Formula evaluation still returns tagged formula values, including errors; operational failures stay in Effect's error channel. Optional configuration fields remain ordinary TypeScript optional inputs.
-
-`VALUE` parses OpenFormula's required number, time, and ISO date text, plus common en-US formats. Its dates use `dateEpoch` (UTC, default `1899-12-30`). Other implicit numeric conversion accepts invariant decimal text only.
-
-### Function profiles
-
-Use `configureFunctions` to add Effect functions, override a built-in, or remove a function from a host's formula language. Names are case-insensitive. The profile is fixed when an evaluation or session receives its Effect layer.
-
-```ts
-import { Effect, Layer } from "effect"
-import { configureFunctions, memory, number } from "effect-formula"
-
-const functions = configureFunctions({
+const profile = configureFunctions({
   register: {
     TRIPLE: ([value]) => Effect.succeed(number(value?._tag === "Number" ? value.value * 3 : 0)),
   },
@@ -136,58 +118,179 @@ const functions = configureFunctions({
     TRIPLE: { parameters: ["Number"], returns: "Number" },
   },
   remove: ["NOW", "TODAY"],
-})
-const services = Layer.merge(memory(new Map()), functions)
+});
+
+const sheet = await Effect.runPromise(createSpreadsheet().pipe(Effect.provide(profile)));
+await Effect.runPromise(sheet.set({ A1: number(4), B1: { formula: "=TRIPLE(A1)" } }));
+await Effect.runPromise(sheet.get("B1")); // { _tag: "Number", value: 12 }
 ```
 
-Provide `functions` to `createSpreadsheet()` or `createForm(fields)` to use the profile in a host adapter. The `spreadsheet()` and `form(fields)` shortcuts use the default function set. Registered functions receive evaluated arguments. An override of a lazy built-in such as `IF` receives all evaluated arguments; the built-in retains its lazy behavior when not overridden. A removed name returns `#NAME?`, even if also registered.
+---
 
-Signatures are optional metadata for `analyzeFormulaTypes`. They describe required `parameters`, optional trailing `optionalParameters`, assumed argument conversions, and a result category; they do not change or validate the runtime implementation. A custom function must honor its declared signature. Pass `{ registry }` as the third analysis argument to apply registered signatures, overrides, and removals. Passing the registry directly remains supported. The analyzer includes signatures for math, text, and `IS*` inspection functions, plus category-dependent analysis for `N`, `T`, `VALUE`, `ROWS`, and `COLUMNS`; other built-ins without specific analysis remain `Unknown` until audited.
+## Schema-backed `typedFormula` builder & strict checker
 
-### Host adapters
-
-`spreadsheet()` and `form(fields)` provide small host APIs over the same session:
+`typedFormula` pairs `effect/Schema` field/cell declarations with Schema-validated Effect custom functions (`defineFormulaFunction`). Both the type-safe builder (`f.if`, `f.multiply`, `f.call`) and `f.parse` produce the exact same AST, while `f.check` enforces strict type compatibility with UTF-16 source spans and `f.evaluate` / `f.createSession` preserve custom functions' Effect error and requirement channels:
 
 ```ts
-import { Effect } from "effect"
-import { form, number, spreadsheet } from "effect-formula"
+import { Effect, Schema } from "effect";
+import { defineFormulaFunction, memory, typedFormula } from "effect-formula";
 
-const sheet = await Effect.runPromise(spreadsheet())
-await Effect.runPromise(sheet.set({ A1: number(2), B1: { formula: "=A1*3" } }))
-console.log(await Effect.runPromise(sheet.get("B1"))) // Number 6
+const triple = defineFormulaFunction(
+  "TRIPLE",
+  [Schema.Number] as const,
+  Schema.Number,
+  ([value]) => Effect.succeed(value * 3),
+);
 
-const builder = await Effect.runPromise(form(["price", "quantity", "total"]))
-await Effect.runPromise(builder.set({
-  price: number(12),
-  quantity: number(3),
-  total: { formula: "=[price]*[quantity]" },
-}))
-console.log(await Effect.runPromise(builder.get("total"))) // Number 36
+const f = typedFormula(
+  { price: Schema.Number, quantity: Schema.Number, discounted: Schema.Boolean },
+  [triple],
+);
+
+const product = f.multiply(f.ref("price"), f.ref("quantity"));
+const built = f.if(f.ref("discounted"), f.call(triple, product), product);
+
+const entered = f.parse("=IF([discounted];TRIPLE([price]*[quantity]);[price]*[quantity])");
+const checked = f.check(entered, Schema.Number);
+// checked.passed === true
+
+const inputs = await Effect.runPromise(
+  f.decodeInputs({ price: 12, quantity: 3, discounted: true }),
+);
+const value = await Effect.runPromise(f.evaluate(built.ast).pipe(Effect.provide(memory(inputs))));
+// { _tag: "Number", value: 108 }
 ```
 
-Inputs use tagged formula values. A `{ formula: "=..." }` entry is calculated; `null` clears an entry. Spreadsheet addresses are case insensitive and empty cells are blank. Form field names are case sensitive; declared empty fields are blank and unknown fields return `#REF!`. Each `set` call is one atomic batch and returns changed values keyed by host names.
+---
 
-## Standards and compatibility
+## Async sessions (`cancellation: "supersede"`) & static analysis
 
-[OpenFormula, ODF 1.4 Part 4](https://docs.oasis-open.org/office/OpenDocument/os/v1.4-os.html) is the primary public specification for formula types, syntax, operators, functions, and evaluator conformance groups. Its Small, Medium, and Large groups are useful targets, but this project must pass every requirement in a group before claiming conformance. The initial milestone is a documented subset, **not** an OpenFormula conforming evaluator.
+### Superseding stale async updates
 
-Excel and OOXML compatibility is a separate track. [Microsoft's formula documentation](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/working-with-formulas) points to ISO/IEC 29500 for syntax, while Excel behavior and newer functions can go beyond that format. We will maintain a function and behavior matrix with explicit differences and tests, rather than treating one implementation as the specification.
+`createSession` defaults to `cancellation: "queue"` (serializing updates in arrival order). Pass `{ cancellation: "supersede" }` when using async reference resolvers or async custom functions so a newer update interrupts any slower in-flight update:
 
-## HyperFormula and licensing
+```ts
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect";
+import { createSession, emptyFunctions, number, ReferenceResolver } from "effect-formula";
 
-HyperFormula is useful for understanding the product surface and for optional, independently authored behavioral comparisons. Its [license documentation](https://hyperformula.handsontable.com/docs/guide/license-key.html) offers GPLv3 or a proprietary license. We will not copy its source, tests, documentation text, or bundled data into this implementation. A product that embeds HyperFormula under GPLv3 or a commercial license needs its own license review. This repository is public but has **no open-source license**; permission to reuse its code has not been granted. Choose a license before publishing an installable package or inviting outside contributions. This paragraph describes a project boundary, not legal advice.
+const started = await Effect.runPromise(Deferred.make<void>());
+const gate = await Effect.runPromise(Deferred.make<void>());
 
-## Proposed shape
+const resolver = Layer.succeed(ReferenceResolver, {
+  get: (key: string) =>
+    key === "cell:Z1"
+      ? Deferred.succeed(started, undefined).pipe(
+          Effect.zipRight(Deferred.await(gate)),
+          Effect.as(number(1)),
+        )
+      : Effect.succeed(number(42)),
+});
+
+const session = await Effect.runPromise(
+  createSession({ cancellation: "supersede" }).pipe(
+    Effect.provide(Layer.merge(resolver, emptyFunctions)),
+  ),
+);
+
+const stale = Effect.runFork(
+  session.update([{ _tag: "Formula", key: "cell:A1", formula: "=Z1+1" }]),
+);
+await Effect.runPromise(Deferred.await(started));
+
+// Arriving update interrupts the in-flight slow update
+const latest = await Effect.runPromise(
+  session.update([{ _tag: "Formula", key: "cell:A1", formula: "=B1+1" }]),
+);
+const staleExit = await Effect.runPromise(Fiber.await(stale));
+// Exit.isInterrupted(staleExit) === true
+// latest.changed.get("cell:A1") === { _tag: "Number", value: 43 }
+```
+
+### Static input extraction, type analysis, and graph analysis
+
+Inspect formula dependencies, generate `effect/Schema` input validators, infer possible result categories with UTF-16 diagnostics (`analyzeFormulaTypes`), and propagate types across multi-formula graphs with static cycle detection (`analyzeFormulaGraph`):
+
+```ts
+import { Effect, Schema } from "effect";
+import {
+  analyzeFormulaGraph,
+  analyzeFormulaTypes,
+  formulaInputSchema,
+  formulaInputs,
+  parse,
+  parseSync,
+} from "effect-formula";
+
+const ast = await Effect.runPromise(parse("=[price]*[quantity]", { captureSpans: true }));
+const inputs = await Effect.runPromise(formulaInputs(ast));
+// ["field:price", "field:quantity"]
+
+const inputSchema = await Effect.runPromise(
+  formulaInputSchema(ast, {
+    "field:price": Schema.Number,
+    "field:quantity": Schema.Number,
+  }),
+);
+await Effect.runPromise(
+  Schema.decodeUnknown(inputSchema)({ "field:price": 12, "field:quantity": 3 }),
+);
+
+const typed = await Effect.runPromise(
+  analyzeFormulaTypes(ast, { "field:price": "Number", "field:quantity": "Number" }),
+);
+// { types: ["Number"], diagnostics: [] }
+
+const graph = await Effect.runPromise(
+  analyzeFormulaGraph(
+    new Map([
+      ["field:subtotal", parseSync("=[price]*[quantity]", { captureSpans: true })],
+      ["field:total", parseSync("=[subtotal]+[tax]", { captureSpans: true })],
+    ]),
+    { "field:price": "Number", "field:quantity": "Number", "field:tax": "Number" },
+  ),
+);
+// graph.formulas.get("field:total")?.types -> ["Number"]
+// graph.cycles -> []
+```
+
+---
+
+## Architecture
 
 ```text
-formula text -> dialect/parser -> typed AST -> evaluator -> formula value
-                                    |              |
-                               dependencies   host services
-                                               references, functions
+formula text -> dialect/parser -> typed AST -> evaluator -> tagged Value
+                                     |              |
+                           static analysis    Effect services
+                        (inputs, types, graph) (ReferenceResolver, FunctionRegistry)
+                                     |
+                              FormulaSession -> workbook() / spreadsheet() / form()
 ```
 
-The public API exposes parsing, one-shot evaluation, and a stateful calculation session for changed inputs. Hosts can add functions and reference resolvers through Effect services without depending on spreadsheet data structures.
+---
 
-## Status
+## Standards & conformance
 
-The parser, evaluator, references, function profiles, recalculation session, and host adapters are implemented. Every function listed in the ODF 1.4 Small Group now has an implementation path and at least one passing example, including database, date, finance, lookup, statistical, and text functions. The [OpenFormula conformance tracker](conformance/README.md) also has a passing example for every tracked Small Group syntax, conversion, limit, and operator entry. Run `pnpm conformance:report` for the coverage summary. `pnpm conformance:full` remains red because no entry has completed a full section audit. See [COMPATIBILITY.md](COMPATIBILITY.md) for known gaps and [PLAN.md](PLAN.md) for expansion work. No conformance group is claimed.
+[OpenFormula (ODF 1.4 Part 4)](https://docs.oasis-open.org/office/OpenDocument/os/v1.4-os.html) is the primary public specification for syntax, conversions, operators, and functions.
+
+- **ODF 1.4 Small Group**: **135/141** obligations `verified`, **6** `sampled`, **0** failing, **0** missing (`conformance/audits.json`). Every listed Small Group function, operator, syntax, conversion, and limit entry has passing executable coverage. Full Small Group conformance is not claimed until the remaining 6 host/edge-gated obligations complete audit.
+- **ODF 1.4 Medium Group**: dedicated Math, Text, Date, and Statistics modules are implemented and tested (`test/medium-modules.test.ts`), with Medium Group coverage expanding incrementally.
+- **Excel dialect**: pass `{ dialect: "excel" }` for comma-separated arguments. Full Excel compatibility is not claimed.
+
+See [SPEC.md](SPEC.md), [COMPATIBILITY.md](COMPATIBILITY.md), [PLAN.md](PLAN.md), and [conformance/README.md](conformance/README.md) for full details.
+
+---
+
+## Commands
+
+```bash
+pnpm install             # Install dependencies (Node 22+)
+pnpm check               # Typecheck, run full Vitest suite, Biome lint, and build
+pnpm conformance:report  # Print ODF 1.4 Small Group verification coverage
+pnpm bench               # Run large-range, fan-out, and incremental update benchmarks
+```
+
+---
+
+## License
+
+[MIT](LICENSE)
