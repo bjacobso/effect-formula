@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { spreadsheet, workbook } from "../src/Adapters.js";
 import { type Ast, parseSync } from "../src/Parser.js";
 import {
+  renameNamedReference,
+  renameNamedReferenceInFormula,
   rewriteAst,
   rewriteFormula,
   shiftFormula,
@@ -365,6 +367,108 @@ describe("workbook structural operations", () => {
     await expect(Effect.runPromise(wb.deleteColumns("Data", 0))).rejects.toThrow("Invalid index");
     await expect(Effect.runPromise(wb.insertColumns("Data", 1, -2))).rejects.toThrow(
       "Invalid count",
+    );
+  });
+});
+
+describe("renameNamedReference & renameNamedReferenceInFormula", () => {
+  it("renames dotted named references in AST across Binary, Unary, Call, and Intersection nodes", () => {
+    const ast = parseSync(
+      '=IF(form.hours>0; -form.hours + SUM((form.hours)!A1:B2; form.hours%); "form.hours" & form.hours_total)',
+      { dialect: "openformula" },
+    );
+    const renamed = renameNamedReference(ast, "form.hours", "form.regular_hours");
+    expect(renamed).toEqual(
+      parseSync(
+        '=IF(form.regular_hours>0; -form.regular_hours + SUM((form.regular_hours)!A1:B2; form.regular_hours%); "form.hours" & form.hours_total)',
+        { dialect: "openformula" },
+      ),
+    );
+
+    const excelAst = parseSync(
+      '=IF(FORM.HOURS >= 40, SUM(form.hours, form.hours_total), "form.hours")',
+      { dialect: "excel" },
+    );
+    expect(renameNamedReference(excelAst, "form.hours", "form.regular_hours")).toEqual(
+      parseSync(
+        '=IF(form.regular_hours >= 40, SUM(form.regular_hours, form.hours_total), "form.hours")',
+        { dialect: "excel" },
+      ),
+    );
+  });
+
+  it("never touches longer prefix-matching names, quoted strings, field refs, or cell refs", () => {
+    const excelFormula =
+      '=IF(form.hours > 0, "form.hours" & " " & form.hours_total, [form.hours] + A1)';
+    expect(
+      renameNamedReferenceInFormula(excelFormula, "form.hours", "form.regular_hours", {
+        dialect: "excel",
+      }),
+    ).toBe('=IF(form.regular_hours > 0, "form.hours" & " " & form.hours_total, [form.hours] + A1)');
+
+    const odfFormula =
+      '=IF(form.hours > 0; "form.hours" & " " & form.hours_total; [form.hours] + A1)';
+    expect(
+      renameNamedReferenceInFormula(odfFormula, "form.hours", "form.regular_hours", {
+        dialect: "openformula",
+      }),
+    ).toBe('=IF(form.regular_hours > 0; "form.hours" & " " & form.hours_total; [form.hours] + A1)');
+  });
+
+  it("matches case-insensitively and preserves exact replacement spelling and surrounding formatting", () => {
+    expect(
+      renameNamedReferenceInFormula(
+        "=  FORM.HOURS  +  Form.Hours  +  otherField  ",
+        "form.hours",
+        "form.regular_hours",
+        { dialect: "excel" },
+      ),
+    ).toBe("=  form.regular_hours  +  form.regular_hours  +  otherField  ");
+
+    expect(
+      renameNamedReferenceInFormula(
+        "=IF(FORM.HOURS>0; SUM(form.hours; Form.Hours); 0)",
+        "FORM.HOURS",
+        "form.regular_hours",
+        { dialect: "openformula" },
+      ),
+    ).toBe("=IF(form.regular_hours>0; SUM(form.regular_hours; form.regular_hours); 0)");
+  });
+
+  it("handles multiple occurrences in nested calls, comparisons, concatenation, parentheses, and $$ prefix", () => {
+    const excelFormula =
+      '=IF(form.hours > 40, "OT: " & ((form.hours) - 40) & " of " & SUM(form.hours, form.bonus), ( FORM.HOURS ) * form.rate)';
+    expect(
+      renameNamedReferenceInFormula(excelFormula, "form.hours", "form.regular_hours", {
+        dialect: "excel",
+      }),
+    ).toBe(
+      '=IF(form.regular_hours > 40, "OT: " & ((form.regular_hours) - 40) & " of " & SUM(form.regular_hours, form.bonus), ( form.regular_hours ) * form.rate)',
+    );
+
+    const odfFormula = "=$$form.hours + (form.hours)!A1:B2 + IF(form.hours;;-form.hours)";
+    expect(
+      renameNamedReferenceInFormula(odfFormula, "form.hours", "form.regular_hours", {
+        dialect: "openformula",
+      }),
+    ).toBe(
+      "=$$form.regular_hours + (form.regular_hours)!A1:B2 + IF(form.regular_hours;;-form.regular_hours)",
+    );
+  });
+
+  it("handles no-op, empty inputs, case-only renames, and unmatched formulas cleanly", () => {
+    const ast = parseSync("=form.hours + 1");
+    expect(renameNamedReference(ast, "", "form.new")).toBe(ast);
+    expect(renameNamedReference(ast, "form.hours", "")).toBe(ast);
+    expect(renameNamedReference(ast, "form.hours", "FORM.HOURS")).toBe(ast);
+
+    const formula = "=  form.hours + 1";
+    expect(renameNamedReferenceInFormula(formula, "", "form.new")).toBe(formula);
+    expect(renameNamedReferenceInFormula(formula, "form.hours", "")).toBe(formula);
+    expect(renameNamedReferenceInFormula(formula, "form.hours", "form.hours")).toBe(formula);
+    expect(renameNamedReferenceInFormula(formula, "form.other", "form.new")).toBe(formula);
+    expect(renameNamedReferenceInFormula(formula, "form.hours", "Form.Hours")).toBe(
+      "=  Form.Hours + 1",
     );
   });
 });

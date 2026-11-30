@@ -493,3 +493,135 @@ export function shiftFormula(
     leadingEquals,
   });
 }
+
+function isMatchingNamedReference(key: string, fromUpper: string): boolean {
+  return key.startsWith("name:") && key.slice("name:".length).toUpperCase() === fromUpper;
+}
+
+function unwrapNamedReferenceSpan(
+  formula: string,
+  spanStart: number,
+  spanEnd: number,
+): readonly [number, number] {
+  let start = spanStart;
+  let end = spanEnd;
+  while (start < end) {
+    while (start < end && /\s/.test(formula[start]!)) start++;
+    while (end > start && /\s/.test(formula[end - 1]!)) end--;
+    if (start < end && formula[start] === "(" && formula[end - 1] === ")") {
+      start++;
+      end--;
+      continue;
+    }
+    break;
+  }
+  if (formula.slice(start, start + 2) === "$$") {
+    start += 2;
+  }
+  return [start, end];
+}
+
+/**
+ * Rewrite every named `Reference` node in an AST whose key matches
+ * `name:<from.toUpperCase()>` (case-insensitive) to `name:<to.toUpperCase()>`.
+ */
+export function renameNamedReference(ast: Ast, from: string, to: string): Ast {
+  if (!from || !to) return ast;
+  const fromUpper = from.toUpperCase();
+  const toUpper = to.toUpperCase();
+  if (fromUpper === toUpper) return ast;
+  const nextKey = `name:${toUpper}`;
+
+  const visit = (node: Ast): Ast => {
+    switch (node._tag) {
+      case "Missing":
+      case "Literal":
+      case "Range":
+        return node;
+      case "Reference":
+        return isMatchingNamedReference(node.key, fromUpper)
+          ? { _tag: "Reference", key: nextKey }
+          : node;
+      case "Unary":
+        return { _tag: "Unary", operator: node.operator, value: visit(node.value) };
+      case "Binary":
+        return {
+          _tag: "Binary",
+          operator: node.operator,
+          left: visit(node.left),
+          right: visit(node.right),
+        };
+      case "Call":
+        return { _tag: "Call", name: node.name, args: node.args.map(visit) };
+    }
+  };
+
+  return visit(ast);
+}
+
+/**
+ * Parse a formula string with source spans and rename every matching named
+ * reference from `from` (case-insensitive) to the exact spelling `to`,
+ * preserving surrounding whitespace, quoting, strings, and other identifiers.
+ */
+export function renameNamedReferenceInFormula(
+  formula: string,
+  from: string,
+  to: string,
+  options: ParseOptions & FormatOptions = {},
+): string {
+  if (!from || !to || from === to) return formula;
+  const fromUpper = from.toUpperCase();
+  const ast = parseSync(formula, { ...options, captureSpans: true });
+
+  const replacements: Array<{ readonly start: number; readonly end: number }> = [];
+  const collect = (node: Ast): void => {
+    switch (node._tag) {
+      case "Missing":
+      case "Literal":
+      case "Range":
+        break;
+      case "Reference":
+        if (isMatchingNamedReference(node.key, fromUpper) && node.span !== undefined) {
+          const [start, end] = unwrapNamedReferenceSpan(formula, node.span.start, node.span.end);
+          if (formula.slice(start, end).toUpperCase() === fromUpper) {
+            replacements.push({ start, end });
+          }
+        }
+        break;
+      case "Unary":
+        collect(node.value);
+        break;
+      case "Binary":
+        collect(node.left);
+        collect(node.right);
+        break;
+      case "Call":
+        for (const arg of node.args) collect(arg);
+        break;
+    }
+  };
+  collect(ast);
+
+  let result = formula;
+  if (replacements.length > 0) {
+    replacements.sort((a, b) => a.start - b.start);
+    let out = "";
+    let cursor = 0;
+    for (const { start, end } of replacements) {
+      if (start < cursor) continue;
+      out += formula.slice(cursor, start) + to;
+      cursor = end;
+    }
+    out += formula.slice(cursor);
+    result = out;
+  }
+
+  if (options.leadingEquals === true && !result.startsWith("=")) {
+    return `=${result}`;
+  }
+  if (options.leadingEquals === false && result.startsWith("=")) {
+    return result.startsWith("==") ? result.slice(2) : result.slice(1);
+  }
+  return result;
+}
