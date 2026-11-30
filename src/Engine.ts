@@ -17,7 +17,7 @@ import { smallExtra } from "./SmallExtra.js";
 import { smallFinance } from "./SmallFinance.js";
 import { smallLookup } from "./SmallLookup.js";
 import { average } from "./Statistics.js";
-import type { Scalar, Value } from "./Value.js";
+import type { FormulaErrorCode, Scalar, Value } from "./Value.js";
 import {
   blank,
   bool,
@@ -142,19 +142,42 @@ export function rangeKeys(
   }
   return Option.some(rows);
 }
+function resolveReferenceKeys(
+  node: Ast,
+  max = 10000,
+  grid?: GridBounds,
+  sheetOrder?: ReadonlyArray<string>,
+): Either.Either<readonly (readonly string[])[], FormulaErrorCode> {
+  if (node._tag === "Reference") {
+    return Option.isSome(parseAddress(node.key)) && node.key.startsWith("cell:")
+      ? Either.right([[node.key]])
+      : Either.left("#VALUE!");
+  }
+  if (node._tag === "Range") {
+    const keys = rangeKeys(node.start, node.end, max, grid, sheetOrder);
+    return Option.isSome(keys) ? Either.right(keys.value) : Either.left("#REF!");
+  }
+  if (node._tag === "Binary" && node.operator === "!") {
+    const left = resolveReferenceKeys(node.left, max, grid, sheetOrder);
+    if (Either.isLeft(left)) return left;
+    const right = resolveReferenceKeys(node.right, max, grid, sheetOrder);
+    if (Either.isLeft(right)) return right;
+    const rightKeys = new Set(right.right.flat());
+    const common = left.right
+      .map((row) => row.filter((key) => rightKeys.has(key)))
+      .filter((row) => row.length > 0);
+    return common.length > 0 ? Either.right(common) : Either.left("#NULL!");
+  }
+  return Either.left("#VALUE!");
+}
 export function referenceKeys(
   node: Ast,
   max = 10000,
   grid?: GridBounds,
   sheetOrder?: ReadonlyArray<string>,
 ): Option.Option<readonly (readonly string[])[]> {
-  if (node._tag === "Reference")
-    return Option.isSome(parseAddress(node.key)) && node.key.startsWith("cell:")
-      ? Option.some([[node.key]])
-      : Option.none();
-  return node._tag === "Range"
-    ? rangeKeys(node.start, node.end, max, grid, sheetOrder)
-    : Option.none();
+  const resolved = resolveReferenceKeys(node, max, grid, sheetOrder);
+  return Either.isRight(resolved) ? Option.some(resolved.right) : Option.none();
 }
 /** Expand a result reference from its top-left cell to the criteria range geometry. */
 export function offsetReferenceKeys(
@@ -199,6 +222,41 @@ export function offsetReferenceKeys(
     ),
   );
 }
+function compareScalars(left: Scalar, right: Scalar): number {
+  if (left._tag === "Blank" && right._tag === "Blank") return 0;
+  const coerceBlank = (other: Scalar): Scalar => {
+    switch (other._tag) {
+      case "Number":
+        return number(0);
+      case "Text":
+        return text("");
+      case "Boolean":
+        return bool(false);
+      default:
+        return blank;
+    }
+  };
+  const a = left._tag === "Blank" ? coerceBlank(right) : left;
+  const b = right._tag === "Blank" ? coerceBlank(left) : right;
+  const rank = (value: Scalar): number =>
+    value._tag === "Number" ? 0 : value._tag === "Text" ? 1 : 2;
+  if (a._tag !== b._tag) return rank(a) - rank(b);
+  switch (a._tag) {
+    case "Number": {
+      const bv = (b as typeof a).value;
+      return a.value < bv ? -1 : a.value > bv ? 1 : 0;
+    }
+    case "Text": {
+      const av = a.value.toLowerCase();
+      const bv = (b as typeof a).value.toLowerCase();
+      return av < bv ? -1 : av > bv ? 1 : 0;
+    }
+    case "Boolean":
+      return Number(a.value) - Number((b as typeof a).value);
+    default:
+      return 0;
+  }
+}
 function arithmetic(op: string, left: Scalar, right: Scalar): Scalar {
   if (isError(left)) return left;
   if (isError(right)) return right;
@@ -208,46 +266,20 @@ function arithmetic(op: string, left: Scalar, right: Scalar): Scalar {
     return isError(a) ? a : isError(b) ? b : text(a.value + b.value);
   }
   if (["=", "<>", "<", "<=", ">", ">="].includes(op)) {
-    if (op === "=" || op === "<>") {
-      let equal = false;
-      if (left._tag === right._tag) {
-        switch (left._tag) {
-          case "Blank":
-            equal = true;
-            break;
-          case "Number":
-            equal = left.value === (right as typeof left).value;
-            break;
-          case "Boolean":
-            equal = left.value === (right as typeof left).value;
-            break;
-          case "Text":
-            equal = left.value.toLowerCase() === (right as typeof left).value.toLowerCase();
-            break;
-        }
-      }
-      return bool(op === "=" ? equal : !equal);
-    }
-    const numeric = left._tag === "Number" && right._tag === "Number";
-    const a = numeric ? left.value : toText(left);
-    const b = numeric ? (right as Extract<Scalar, { _tag: "Number" }>).value : toText(right);
-    if (typeof a !== "number" && isError(a)) return a;
-    if (typeof b !== "number" && isError(b)) return b;
-    const x = typeof a === "number" ? a : a.value.toLowerCase();
-    const y = typeof b === "number" ? b : b.value.toLowerCase();
+    const cmp = compareScalars(left, right);
     switch (op) {
       case "=":
-        return bool(x === y);
+        return bool(cmp === 0);
       case "<>":
-        return bool(x !== y);
+        return bool(cmp !== 0);
       case "<":
-        return bool(x < y);
+        return bool(cmp < 0);
       case "<=":
-        return bool(x <= y);
+        return bool(cmp <= 0);
       case ">":
-        return bool(x > y);
+        return bool(cmp > 0);
       default:
-        return bool(x >= y);
+        return bool(cmp >= 0);
     }
   }
   const a = toNumber(left);
@@ -304,7 +336,7 @@ function aggregate(
   }
 }
 const builtInNames = new Set(
-  "TRUE FALSE PI NA ABS ACOS ASIN ATAN COS SIN TAN EXP LN LOG10 DEGREES RADIANS EVEN ODD FACT SQRT INT POWER ATAN2 MOD ROUND LOG TRUNC LEN LOWER UPPER TRIM LEFT RIGHT MID EXACT FIND REPT N T VALUE ROWS COLUMNS ISBLANK ISERROR ISERR ISNA ISNUMBER ISTEXT ISLOGICAL ISNONTEXT".split(
+  "TRUE FALSE PI NA ABS ACOS ASIN ATAN COS SIN TAN EXP LN LOG10 DEGREES RADIANS EVEN ODD FACT SQRT INT POWER ATAN2 MOD ROUND LOG TRUNC LEN LOWER UPPER TRIM LEFT RIGHT MID EXACT FIND REPT N T VALUE ISBLANK ISERROR ISERR ISNA ISNUMBER ISTEXT ISLOGICAL ISNONTEXT".split(
     " ",
   ),
 );
@@ -538,14 +570,6 @@ function evaluateBuiltIn(name: string, args: readonly Value[], options: EvalOpti
       const value = stringArg(0);
       return isError(value) ? value : valueText(value.value, options);
     }
-    case "ROWS":
-    case "COLUMNS": {
-      if (args.length !== 1) return error("#VALUE!");
-      const value = args[0]!;
-      if (isError(value)) return value;
-      if (value._tag !== "Range") return number(1);
-      return number(name === "ROWS" ? value.rows.length : (value.rows[0]?.length ?? 0));
-    }
     case "ISBLANK":
       return args.length === 1 ? bool(scalar(args[0]!)._tag === "Blank") : error("#VALUE!");
     case "ISERROR":
@@ -641,26 +665,15 @@ export function evaluateWithServices<E, R, ER, RR>(
           }
           case "Binary":
             if (node.operator === "!") {
-              const left = referenceKeys(
-                node.left,
+              const intersected = resolveReferenceKeys(
+                node,
                 options.maxRangeCells ?? 10000,
                 options.grid,
                 options.sheetOrder,
               );
-              const right = referenceKeys(
-                node.right,
-                options.maxRangeCells ?? 10000,
-                options.grid,
-                options.sheetOrder,
-              );
-              if (Option.isNone(left) || Option.isNone(right)) return error("#VALUE!");
-              const rightKeys = new Set(right.value.flat());
-              const common = left.value
-                .map((row) => row.filter((key) => rightKeys.has(key)))
-                .filter((row) => row.length);
-              if (!common.length) return error("#NULL!");
+              if (Either.isLeft(intersected)) return error(intersected.left);
               const rows: Scalar[][] = [];
-              for (const row of common) {
+              for (const row of intersected.right) {
                 const values: Scalar[] = [];
                 for (const key of row) values.push(scalar(yield* resolver.get(key)));
                 rows.push(values);
@@ -783,6 +796,34 @@ export function evaluateWithServices<E, R, ER, RR>(
                 }
               }
               return seen ? bool(result) : error("#VALUE!");
+            }
+            if (name === "ROWS" || name === "COLUMNS") {
+              if (node.args.length !== 1) return error("#VALUE!");
+              const target = node.args[0]!;
+              const evaluated = yield* visit(target);
+              if (target._tag === "Binary" && target.operator === "!") {
+                const intersected = resolveReferenceKeys(
+                  target,
+                  options.maxRangeCells ?? 10000,
+                  options.grid,
+                  options.sheetOrder,
+                );
+                if (Either.isLeft(intersected)) return error(intersected.left);
+                return number(
+                  name === "ROWS" ? intersected.right.length : (intersected.right[0]?.length ?? 0),
+                );
+              }
+              if (evaluated._tag === "Range")
+                return number(
+                  name === "ROWS" ? evaluated.rows.length : (evaluated.rows[0]?.length ?? 0),
+                );
+              if (
+                target._tag === "Reference" &&
+                (target.key.startsWith("cell:") || target.key.startsWith("field:"))
+              )
+                return number(1);
+              if (isError(evaluated)) return evaluated;
+              return number(1);
             }
             if (name === "NOT") {
               if (node.args.length !== 1) return error("#VALUE!");

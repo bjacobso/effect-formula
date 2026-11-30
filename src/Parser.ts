@@ -260,7 +260,7 @@ const precedence: Readonly<Record<string, number>> = {
   "*": 4,
   "/": 4,
   "^": 6,
-  "!": 8,
+  "!": 9,
 };
 class Reader {
   index = 0;
@@ -310,7 +310,7 @@ class Reader {
         );
         continue;
       }
-      if (op === ":" && 7 >= min) {
+      if (op === ":" && 10 >= min) {
         this.index++;
         const right = this.primary();
         if (
@@ -393,6 +393,8 @@ class Reader {
         this.index += 4;
       } else if (next?.value === "!") {
         if (this.dialect !== "excel" && shortCellPattern.test(token.value)) return undefined;
+        if (this.dialect !== "excel" && next2?.kind !== "word" && next2?.kind !== "number")
+          return undefined;
         startSheet = token.value;
         this.index += 2;
       } else {
@@ -524,6 +526,7 @@ class Reader {
     if (token.kind === "word") {
       const word = token.value.toUpperCase();
       if (this.take("(")) {
+        if (token.value.includes("$")) this.fail("Invalid function name");
         const args: Ast[] = [];
         if (!this.take(")")) {
           while (true) {
@@ -558,6 +561,7 @@ class Reader {
           this.previousEnd,
         );
       const name = word.startsWith("$$") ? word.slice(2) : word;
+      if (!name || name.includes("$")) this.fail("Invalid named expression");
       return this.span({ _tag: "Reference", key: `name:${name}` }, start, this.previousEnd);
     }
     this.fail("Expected expression");
