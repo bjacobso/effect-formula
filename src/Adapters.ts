@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, Ref } from "effect";
+import { Effect, Layer, Option, Ref, Stream } from "effect";
 import { addressKey, columnLetters, parseAddress } from "./Address.js";
 import {
   EvaluationFailure,
@@ -32,6 +32,7 @@ export interface FormulaHost {
   >;
   readonly get: (name: string) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
   readonly snapshot: () => Effect.Effect<ReadonlyMap<string, Value>>;
+  readonly changes: Stream.Stream<HostRevision>;
 }
 export interface SpreadsheetHost extends FormulaHost {
   readonly defineName: (
@@ -118,6 +119,12 @@ function host(
           if (key.startsWith(keyPrefix)) mapped.set(key.slice(keyPrefix.length), value);
         return mapped;
       }),
+    changes: (session.changes ?? Stream.empty).pipe(
+      Stream.map((result) => ({
+        revision: result.revision,
+        changed: toHostChanged(result.changed, prefix),
+      })),
+    ),
   };
 }
 
@@ -194,6 +201,7 @@ export const createForm = (
       recalculateVolatile: base.recalculateVolatile,
       get: (name: string) => Effect.flatMap(checked(name), () => base.get(name)),
       snapshot: base.snapshot,
+      changes: base.changes,
     } satisfies FormulaHost;
   });
 
@@ -237,6 +245,7 @@ export interface WorkbookHost {
     entry: Entry | null,
   ) => Effect.Effect<WorkbookRevision, EvaluationFailure | ParseError | ResolutionFailure>;
   readonly getName: (name: string) => Effect.Effect<Value, EvaluationFailure | ResolutionFailure>;
+  readonly changes: Stream.Stream<WorkbookRevision>;
 }
 interface WorkbookState {
   readonly order: readonly string[];
@@ -592,6 +601,14 @@ export const createWorkbook = (
         semaphore.withPermits(1)(
           Effect.flatMap(validateDefinedName(name), (key) => session.get(key)),
         ),
+      changes: (session.changes ?? Stream.empty).pipe(
+        Stream.mapEffect((result) =>
+          Effect.map(Ref.get(state), (current) => ({
+            revision: result.revision,
+            changed: toWorkbookChanged(result.changed, current.names),
+          })),
+        ),
+      ),
     } satisfies WorkbookHost;
   });
 

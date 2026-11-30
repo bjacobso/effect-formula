@@ -1,4 +1,4 @@
-import { Deferred, Effect, Option, Ref, Schema } from "effect";
+import { Deferred, Effect, Option, PubSub, Ref, Schema, Stream } from "effect";
 import { type GridBounds, parseAddress, sheetOfKey } from "./Address.js";
 import {
   type EvalOptions,
@@ -24,6 +24,7 @@ export interface Revision {
   readonly revision: number;
   readonly changed: ReadonlyMap<string, Value>;
 }
+export type SessionUpdateResult = Revision;
 export interface FormulaSession<E = EvaluationFailure, R = never> {
   readonly update: (
     updates: readonly Update[],
@@ -35,6 +36,7 @@ export interface FormulaSession<E = EvaluationFailure, R = never> {
   >;
   readonly get: (key: string) => Effect.Effect<Value, ResolutionFailure | EvaluationFailure>;
   readonly snapshot: () => Effect.Effect<ReadonlyMap<string, Value>>;
+  readonly changes?: Stream.Stream<Revision>;
 }
 export type CancellationPolicy = "queue" | "supersede";
 export interface SessionOptions extends ParseOptions, EvalOptions {
@@ -157,6 +159,8 @@ export const createSessionWithRegistry = <E, R>(
     for (const name of options.volatileFunctions ?? []) volatileFunctions.add(name.toUpperCase());
     const external = yield* ReferenceResolver;
     const semaphore = yield* Effect.makeSemaphore(1);
+    const pubsub = yield* PubSub.unbounded<Revision>();
+    const changes = Stream.fromPubSub(pubsub);
     const state = yield* Ref.make<SessionState>({
       inputs: new Map(),
       formulas: new Map(),
@@ -319,6 +323,7 @@ export const createSessionWithRegistry = <E, R>(
           if (JSON.stringify(value) !== JSON.stringify(current.results.get(key)))
             changed.set(key, value);
         const revision = current.revision + 1;
+        const result: Revision = { revision, changed };
         const committed = yield* Effect.uninterruptible(
           Effect.gen(function* () {
             if (supersededToken !== undefined) {
@@ -336,11 +341,12 @@ export const createSessionWithRegistry = <E, R>(
               volatile: nextVolatile,
               revision,
             });
+            yield* PubSub.publish(pubsub, result);
             return true;
           }),
         );
         if (!committed) return yield* Effect.interrupt;
-        return { revision, changed };
+        return result;
       });
     const runRecalculateVolatile = (): Effect.Effect<
       Revision,
@@ -392,54 +398,91 @@ export const createSessionWithRegistry = <E, R>(
           return { revision: current.revision, changed };
         }
         const revision = current.revision + 1;
-        yield* Ref.set(state, { ...current, results: nextResults, revision });
-        return { revision, changed };
+        const result: Revision = { revision, changed };
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* Ref.set(state, { ...current, results: nextResults, revision });
+            yield* PubSub.publish(pubsub, result);
+          }),
+        );
+        return result;
       });
     const recalculateVolatile = (): Effect.Effect<
       Revision,
       ResolutionFailure | EvaluationFailure | E,
       R
-    > => semaphore.withPermits(1)(runRecalculateVolatile());
+    > =>
+      semaphore
+        .withPermits(1)(runRecalculateVolatile())
+        .pipe(
+          Effect.tap((result) =>
+            Effect.annotateCurrentSpan({
+              revision: result.revision,
+              changedCount: result.changed.size,
+            }),
+          ),
+          Effect.withSpan("effect-formula.session.recalculateVolatile", {
+            attributes: {
+              cancellationPolicy: policy,
+            },
+          }),
+        );
     const SUPERSEDED = Symbol("superseded");
     const update = (
       updates: readonly Update[],
-    ): Effect.Effect<Revision, ParseError | ResolutionFailure | EvaluationFailure | E, R> => {
-      if (policy === "queue") {
-        return semaphore.withPermits(1)(runUpdate(updates));
-      }
-      return Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const token = yield* Ref.updateAndGet(nextToken, (n) => n + 1);
-          const cancel = yield* Deferred.make<void>();
-          const previous = yield* Ref.getAndSet(activeUpdate, Option.some({ token, cancel }));
-          if (Option.isSome(previous)) {
-            yield* Deferred.succeed(previous.value.cancel, undefined);
-          }
-          const outcome = yield* restore(
-            Effect.raceFirst(
-              Deferred.await(cancel).pipe(Effect.as(SUPERSEDED)),
-              semaphore.withPermits(1)(
+    ): Effect.Effect<Revision, ParseError | ResolutionFailure | EvaluationFailure | E, R> =>
+      Effect.gen(function* () {
+        const result =
+          policy === "queue"
+            ? yield* semaphore.withPermits(1)(runUpdate(updates))
+            : yield* Effect.uninterruptibleMask((restore) =>
                 Effect.gen(function* () {
-                  if (yield* Deferred.isDone(cancel)) {
-                    return SUPERSEDED;
+                  const token = yield* Ref.updateAndGet(nextToken, (n) => n + 1);
+                  const cancel = yield* Deferred.make<void>();
+                  const previous = yield* Ref.getAndSet(
+                    activeUpdate,
+                    Option.some({ token, cancel }),
+                  );
+                  if (Option.isSome(previous)) {
+                    yield* Deferred.succeed(previous.value.cancel, undefined);
                   }
-                  return yield* runUpdate(updates, token);
+                  const outcome = yield* restore(
+                    Effect.raceFirst(
+                      Deferred.await(cancel).pipe(Effect.as(SUPERSEDED)),
+                      semaphore.withPermits(1)(
+                        Effect.gen(function* () {
+                          if (yield* Deferred.isDone(cancel)) {
+                            return SUPERSEDED;
+                          }
+                          return yield* runUpdate(updates, token);
+                        }),
+                      ),
+                    ),
+                  ).pipe(
+                    Effect.ensuring(
+                      Ref.update(activeUpdate, (cur) =>
+                        Option.isSome(cur) && cur.value.token === token ? Option.none() : cur,
+                      ),
+                    ),
+                  );
+                  if (outcome === SUPERSEDED) {
+                    return yield* Effect.interrupt;
+                  }
+                  return outcome;
                 }),
-              ),
-            ),
-          ).pipe(
-            Effect.ensuring(
-              Ref.update(activeUpdate, (cur) =>
-                Option.isSome(cur) && cur.value.token === token ? Option.none() : cur,
-              ),
-            ),
-          );
-          if (outcome === SUPERSEDED) {
-            return yield* Effect.interrupt;
-          }
-          return outcome;
+              );
+        yield* Effect.annotateCurrentSpan({
+          revision: result.revision,
+          changedCount: result.changed.size,
+        });
+        return result;
+      }).pipe(
+        Effect.withSpan("effect-formula.session.update", {
+          attributes: {
+            cancellationPolicy: policy,
+            updateCount: updates.length,
+          },
         }),
       );
-    };
-    return { update, recalculateVolatile, get, snapshot };
+    return { update, recalculateVolatile, get, snapshot, changes };
   });
