@@ -48,14 +48,19 @@ interface SessionState {
   readonly results: ReadonlyMap<string, Value>;
   readonly revision: number;
 }
-function dependencyKeys(ast: Ast, limit: number, grid?: GridBounds): ReadonlySet<string> {
+function dependencyKeys(
+  ast: Ast,
+  limit: number,
+  grid?: GridBounds,
+  sheetOrder?: ReadonlyArray<string>,
+): ReadonlySet<string> {
   const keys = new Set<string>(references(ast));
   const emptyKeys: readonly (readonly string[])[] = [];
   const visit = (node: Ast): void => {
     switch (node._tag) {
       case "Range":
         for (const row of Option.getOrElse(
-          rangeKeys(node.start, node.end, limit, grid),
+          rangeKeys(node.start, node.end, limit, grid, sheetOrder),
           () => emptyKeys,
         ))
           for (const key of row) keys.add(key);
@@ -70,7 +75,7 @@ function dependencyKeys(ast: Ast, limit: number, grid?: GridBounds): ReadonlySet
       case "Call":
         if ((node.name === "SUMIF" || node.name === "AVERAGEIF") && node.args[0] && node.args[2])
           for (const row of Option.getOrElse(
-            offsetReferenceKeys(node.args[0], node.args[2], limit, grid),
+            offsetReferenceKeys(node.args[0], node.args[2], limit, grid, sheetOrder),
             () => emptyKeys,
           ))
             for (const key of row) keys.add(key);
@@ -86,10 +91,11 @@ function affected(
   touched: ReadonlySet<string>,
   limit: number,
   grid?: GridBounds,
+  sheetOrder?: ReadonlyArray<string>,
 ): Set<string> {
   const reverse = new Map<string, Set<string>>();
   for (const [key, ast] of formulas)
-    for (const dep of dependencyKeys(ast, limit, grid)) {
+    for (const dep of dependencyKeys(ast, limit, grid, sheetOrder)) {
       const users = reverse.get(dep) ?? new Set<string>();
       users.add(key);
       reverse.set(dep, users);
@@ -230,7 +236,13 @@ export const createSessionWithRegistry = <E, R>(
               break;
           }
         }
-        const dirty = affected(nextFormulas, touched, options.maxRangeCells ?? 10000, options.grid);
+        const dirty = affected(
+          nextFormulas,
+          touched,
+          options.maxRangeCells ?? 10000,
+          options.grid,
+          options.sheetOrder,
+        );
         const active = new Set<string>();
         const computed = new Map<string, Value>();
         const compute = (

@@ -294,9 +294,15 @@ export const createWorkbook = (
         }),
     });
     const registry = Layer.succeed(FunctionRegistry, functions);
-    const session = yield* createSession(options).pipe(
-      Effect.provide(Layer.merge(resolver, registry)),
-    );
+    const liveSheetOrder = [...initialNames];
+    const syncSheetOrder = (order: readonly string[]) =>
+      Effect.sync(() => {
+        liveSheetOrder.splice(0, liveSheetOrder.length, ...order);
+      });
+    const session = yield* createSession({
+      ...options,
+      sheetOrder: options.sheetOrder ?? liveSheetOrder,
+    }).pipe(Effect.provide(Layer.merge(resolver, registry)));
     const applyBatch = (
       items: readonly (readonly [string, string, Entry])[],
       referencedSheets: readonly string[] = [],
@@ -435,6 +441,7 @@ export const createWorkbook = (
               formulas: current.formulas,
             };
             yield* Ref.set(state, nextState);
+            yield* syncSheetOrder(nextState.order);
             const updates: Update[] = [...current.formulas].map(([key, formula]) => ({
               _tag: "Formula",
               key,
@@ -442,7 +449,11 @@ export const createWorkbook = (
             }));
             const result = yield* session
               .update(updates)
-              .pipe(Effect.onError(() => Ref.set(state, current)));
+              .pipe(
+                Effect.onError(() =>
+                  Effect.zipRight(Ref.set(state, current), syncSheetOrder(current.order)),
+                ),
+              );
             return {
               revision: result.revision,
               changed: toWorkbookChanged(result.changed, nextNames),
@@ -472,6 +483,7 @@ export const createWorkbook = (
               formulas: nextFormulas,
             };
             yield* Ref.set(state, nextState);
+            yield* syncSheetOrder(nextState.order);
             const updates: Update[] = [
               ...[...removedKeys].map((key): Update => ({ _tag: "Remove", key })),
               ...[...nextFormulas].map(
@@ -480,7 +492,11 @@ export const createWorkbook = (
             ];
             const result = yield* session
               .update(updates)
-              .pipe(Effect.onError(() => Ref.set(state, current)));
+              .pipe(
+                Effect.onError(() =>
+                  Effect.zipRight(Ref.set(state, current), syncSheetOrder(current.order)),
+                ),
+              );
             return {
               revision: result.revision,
               changed: toWorkbookChanged(result.changed, nextNames),

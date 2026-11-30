@@ -31,7 +31,7 @@ Status: in progress. The first executable slice is implemented; the checklist be
 ## Phase 2 — recalculation session
 
 - [x] Add stable dependency keys, formula/input registration, invalidation, batch updates, and changed-result delivery.
-- [x] Detect cycles and serialize async updates. Explicit cancellation policy remains to do.
+- [x] Detect cycles, serialize async updates, and support explicit cancellation policies (`"queue"` and `"supersede"`).
 - [x] Exercise multi-step spreadsheet and form scenarios, including changed inputs and an async update race.
 
 **Exit:** a host can update inputs and receive consistent affected results without rebuilding the whole engine. Tests prove cycle and revision behavior.
@@ -55,7 +55,7 @@ Status: in progress. The first executable slice is implemented; the checklist be
 - [x] Add executable OpenFormula examples and a strict gate that remains red while requirements lack a full semantic audit.
 - [x] Add a shared criterion matcher and `COUNTIF`, `SUMIF`, and `AVERAGEIF`; support host function profiles that register, override, and remove names.
 - [x] Provide implementation paths and passing examples for all 110 listed Small Group functions and all 31 tracked nonfunction entries.
-- [ ] Complete ODF 5.8 reference syntax. Sheet-qualified references and bounded whole-row/column ranges work; cross-sheet spans, external IRI sources, and subtable locators remain.
+- [x] Advance ODF 5.8 reference syntax: sheet-qualified references, bounded whole-row/column ranges, and cross-sheet 3D range spans work (with `sheetOrder`); external IRI sources and subtable locators produce explicit `ParseError` diagnostics.
 - [ ] Audit remaining host-defined date/time behaviors (local time zones, volatile recalculation for `NOW`/`TODAY`), locale-dependent `VALUE` parsing, and `ROWS`/`COLUMNS` single-cell error references. Date epochs, finance solver bounds, lookup matching, database functions, and core math/text/stats/logical/info functions have completed section-level audits (100/110 Small Group functions `verified`).
 - [ ] Audit criterion matching against host wildcard, regular-expression, and whole-cell settings before a conformance claim.
 - [ ] Expand examples into boundary, error, type, reference, and locale cases for every required function and operator; review all general evaluator provisions.
@@ -63,7 +63,7 @@ Status: in progress. The first executable slice is implemented; the checklist be
 - Fill the remaining unsupported matrix entries from product needs, prioritizing dates, lookup/reference functions, cross-sheet references, and locale or Excel dialect support based on actual consumers.
 - Build independent fixtures from OpenFormula rules and run optional differential comparisons. Record mismatches with the rule, dialect, and chosen behavior.
 - Audit the full ODF 1.4 Small Group requirements before making any conformance claim. Treat Medium and Large as separate later targets.
-- Benchmark large ranges, dependency fan-out, and update latency before changing data structures.
+- [x] Add multi-sheet `workbook()` host adapter built on `createSession` and baseline benchmarks (`scripts/benchmark.mjs` / `pnpm bench`) for large ranges, dependency fan-out, and incremental update latency.
 
 **Exit:** published support matrix, versioned compatibility notes, and benchmarks for the supported workloads.
 

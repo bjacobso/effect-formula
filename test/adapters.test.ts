@@ -289,4 +289,27 @@ describe("workbook adapter", () => {
       Effect.runPromise(wb.set("Sheet1", "A9007199254740992", number(1))),
     ).rejects.toThrow("Invalid cell name");
   });
+
+  it("evaluates cross-sheet 3D range spans using workbook sheet order", async () => {
+    const wb = await Effect.runPromise(
+      workbook({
+        Q1: { A1: number(10), B1: number(1) },
+        Q2: { A1: number(20), B1: number(2) },
+        Q3: { A1: number(30), B1: number(3) },
+        Summary: {
+          A1: { formula: "=SUM(['Q1'.A1:'Q3'.A1])" },
+          A2: { formula: "=SUM(['Q1'.A1:'Q3'.B1])" },
+        },
+      }),
+    );
+
+    expect(await Effect.runPromise(wb.get("Summary", "A1"))).toEqual(number(60));
+    expect(await Effect.runPromise(wb.get("Summary", "A2"))).toEqual(number(66));
+
+    await Effect.runPromise(wb.set("Q2", "A1", number(25)));
+    expect(await Effect.runPromise(wb.get("Summary", "A1"))).toEqual(number(65));
+
+    await Effect.runPromise(wb.removeSheet("Q2"));
+    expect(await Effect.runPromise(wb.get("Summary", "A1"))).toEqual(number(40));
+  });
 });

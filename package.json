@@ -31,6 +31,7 @@
     "conformance:report": "pnpm build && node scripts/conformance-full.mjs --group small --report",
     "format": "biome format --write src test package.json",
     "lint": "biome check src test package.json",
+    "bench": "pnpm build && node scripts/benchmark.mjs",
     "check": "pnpm typecheck && pnpm test && pnpm lint && pnpm build"
   },
   "peerDependencies": {
