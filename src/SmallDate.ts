@@ -10,41 +10,82 @@ export interface DateOptions {
   readonly clock?: () => Date;
 }
 
-function epoch(options: DateOptions): number {
-  return options.dateEpoch ? Date.parse(`${options.dateEpoch}T00:00:00Z`) : defaultEpoch;
-}
-function dateSerial(value: Scalar, origin: number): Option.Option<number> {
-  if (value._tag === "Number") return Option.some(value.value);
-  if (value._tag !== "Text") return Option.none();
-  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(value.value);
+function parseIsoDateUtc(input: string): Option.Option<number> {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input);
   if (!match) return Option.none();
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() + 1 !== month ||
+    date.getUTCDate() !== day
+  )
+    return Option.none();
+  return Option.some(date.getTime());
+}
+
+function epoch(options: DateOptions): Option.Option<number> {
+  return options.dateEpoch === undefined
+    ? Option.some(defaultEpoch)
+    : parseIsoDateUtc(options.dateEpoch);
+}
+
+function numericFallback(value: Scalar): Option.Option<number> {
+  const converted = toNumber(value);
+  return isError(converted) ? Option.none() : Option.some(converted.value);
+}
+
+function dateSerial(value: Scalar, origin: number): Option.Option<number> {
+  if (value._tag === "Blank") return Option.some(0);
+  if (value._tag === "Number") return Option.some(value.value);
+  if (value._tag === "Boolean") return Option.some(value.value ? 1 : 0);
+  if (value._tag !== "Text") return Option.none();
+  const trimmed = value.value.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?$/.exec(
+    trimmed,
+  );
+  if (!match) return numericFallback(value);
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
   const hour = Number(match[4] ?? 0);
   const minute = Number(match[5] ?? 0);
   const second = Number(match[6] ?? 0);
+  const fracSecond = match[7] ? Number(`0.${match[7]}`) : 0;
   if (hour >= 24 || minute >= 60 || second >= 60) return Option.none();
-  const stamp = Date.UTC(year, month - 1, day, hour, minute, second);
-  const check = new Date(stamp);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
   if (
-    check.getUTCFullYear() !== year ||
-    check.getUTCMonth() + 1 !== month ||
-    check.getUTCDate() !== day
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() + 1 !== month ||
+    date.getUTCDate() !== day
   )
     return Option.none();
-  return Option.some((stamp - origin) / dayMilliseconds);
+  return Option.some(
+    (date.getTime() - origin) / dayMilliseconds +
+      (hour * 3600 + minute * 60 + second + fracSecond) / 86400,
+  );
 }
+
 function timeSerial(value: Scalar): Option.Option<number> {
+  if (value._tag === "Blank") return Option.some(0);
   if (value._tag === "Number") return Option.some(value.value);
+  if (value._tag === "Boolean") return Option.some(value.value ? 1 : 0);
   if (value._tag !== "Text") return Option.none();
-  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(value.value);
+  const trimmed = value.value.trim();
+  const match = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?$/.exec(trimmed);
   if (!match) return Option.none();
   const hour = Number(match[1]);
   const minute = Number(match[2]);
   const second = Number(match[3] ?? 0);
+  const fracSecond = match[4] ? Number(`0.${match[4]}`) : 0;
   return hour < 24 && minute < 60 && second < 60
-    ? Option.some((hour * 3600 + minute * 60 + second) / 86400)
+    ? Option.some((hour * 3600 + minute * 60 + second + fracSecond) / 86400)
     : Option.none();
 }
 
@@ -61,6 +102,7 @@ const names = new Set([
   "WEEKDAY",
   "YEAR",
 ]);
+
 export function smallDate(
   name: string,
   args: readonly Value[],
@@ -68,9 +110,11 @@ export function smallDate(
 ): Option.Option<Scalar> {
   return names.has(name) ? Option.some(evaluateDate(name, args, options)) : Option.none();
 }
+
 function evaluateDate(name: string, args: readonly Value[], options: DateOptions): Scalar {
-  const origin = epoch(options);
-  if (!Number.isFinite(origin)) return error("#VALUE!");
+  const originOption = epoch(options);
+  if (Option.isNone(originOption)) return error("#VALUE!");
+  const origin = originOption.value;
   if (name === "NOW" || name === "TODAY") {
     if (args.length) return error("#VALUE!");
     const current = (options.clock ?? (() => new Date()))();
@@ -86,7 +130,7 @@ function evaluateDate(name: string, args: readonly Value[], options: DateOptions
       (name === "TIME" ? Math.floor : Math.trunc)((part as { value: number }).value),
     );
     if (name === "TIME") return number((a! * 3600 + b! * 60 + c!) / 86400);
-    if (a! < 1904 || a! > 9956 || b! < 1 || c! < 1) return error("#VALUE!");
+    if (a! < 1904 || a! > 9956) return error("#VALUE!");
     return number((Date.UTC(a!, b! - 1, c!) - origin) / dayMilliseconds);
   }
   if (args.length < 1 || args.length > (name === "WEEKDAY" ? 2 : 1)) return error("#VALUE!");
@@ -99,10 +143,15 @@ function evaluateDate(name: string, args: readonly Value[], options: DateOptions
       : dateSerial(value, origin);
   if (Option.isNone(serial)) return error("#VALUE!");
   const day = serial.value;
-  if (name === "HOUR") return number(Math.floor((day - Math.floor(day)) * 24));
-  if (name === "MINUTE") return number(((Math.floor(Math.round(day * 86400) / 60) % 60) + 60) % 60);
-  if (name === "SECOND") return number(((Math.round(day * 86400) % 60) + 60) % 60);
+  if (name === "HOUR" || name === "MINUTE" || name === "SECOND") {
+    const frac = day - Math.floor(day);
+    const totalSeconds = Math.floor(frac * 86400 + 0.5);
+    if (name === "HOUR") return number(Math.floor(totalSeconds / 3600) % 24);
+    if (name === "MINUTE") return number(Math.floor(totalSeconds / 60) % 60);
+    return number(totalSeconds % 60);
+  }
   const date = new Date(origin + Math.floor(day) * dayMilliseconds);
+  if (!Number.isFinite(date.getTime())) return error("#NUM!");
   if (name === "YEAR") return number(date.getUTCFullYear());
   if (name === "MONTH") return number(date.getUTCMonth() + 1);
   if (name === "DAY") return number(date.getUTCDate());
