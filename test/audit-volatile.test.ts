@@ -27,7 +27,7 @@ function makeClock(iso: string) {
 
 const namedRefAst = (name: string): Ast => ({
   _tag: "Reference",
-  key: `name:${name.toLowerCase()}`,
+  key: `name:${name.toUpperCase()}`,
 });
 
 describe("volatile formula tracking and recalculation (FormulaSession)", () => {
@@ -268,17 +268,11 @@ describe("SpreadsheetHost volatile recalculation and named expressions", () => {
     expect(await Effect.runPromise(sheet.getName("taxrate"))).toEqual(number(0.08));
     expect(await Effect.runPromise(sheet.getName("TAXRATE"))).toEqual(number(0.08));
 
-    // Cell formula referencing canonical name:<lowercase-name> AST tracks dependency
-    const taxCalcAst: Ast = {
-      _tag: "Binary",
-      operator: "*",
-      left: { _tag: "Reference", key: "cell:A1" },
-      right: namedRefAst("TaxRate"),
-    };
+    // Cell formula referencing defined name via parsed formula tracks dependency
     await Effect.runPromise(
       sheet.set({
         A1: number(100),
-        B1: { formula: taxCalcAst },
+        B1: { formula: "=A1*TaxRate" },
       }),
     );
     expect(await Effect.runPromise(sheet.get("B1"))).toEqual(number(8));
@@ -300,7 +294,7 @@ describe("SpreadsheetHost volatile recalculation and named expressions", () => {
     expect(await Effect.runPromise(sheet.getName("currenthour"))).toEqual(number(2));
     set("2026-03-10T14:00:00Z");
     const volRev = await Effect.runPromise(sheet.recalculateVolatile());
-    expect(volRev.changed.get("name:currenthour")).toEqual(number(14));
+    expect(volRev.changed.get("name:CURRENTHOUR")).toEqual(number(14));
     expect(await Effect.runPromise(sheet.getName("CurrentHour"))).toEqual(number(14));
 
     const snap = await Effect.runPromise(sheet.snapshot());

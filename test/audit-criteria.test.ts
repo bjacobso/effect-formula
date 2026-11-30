@@ -1,6 +1,7 @@
-import { Option } from "effect";
+import { Effect, Option } from "effect";
 import { describe, expect, it } from "vitest";
 import { type CriterionOptions, matchesCriterion } from "../src/Criterion.js";
+import { spreadsheet } from "../src/index.js";
 import { smallDatabase } from "../src/SmallDatabase.js";
 import { blank, bool, error, number, range, type Scalar, text } from "../src/Value.js";
 
@@ -378,5 +379,44 @@ describe("SmallDatabase — threading CriterionOptions", () => {
     expect(smallDatabase("DSUM", [db, text("Score"), multiCrit], { mode: "wildcard" })).toEqual(
       Option.some(number(150)),
     );
+  });
+
+  it("wires EvalOptions.criteria into COUNTIF, SUMIF, AVERAGEIF, and DSUM", async () => {
+    const wildSheet = await Effect.runPromise(spreadsheet({ criteria: { mode: "wildcard" } }));
+    await Effect.runPromise(
+      wildSheet.set({
+        A1: text("Name"),
+        B1: text("Score"),
+        A2: text("Alice"),
+        B2: number(10),
+        A3: text("Alicia"),
+        B3: number(30),
+        A4: text("Bob"),
+        B4: number(40),
+        D1: text("Name"),
+        D2: text("Ali*"),
+        E1: { formula: '=COUNTIF(A2:A4; "ali*")' },
+        E2: { formula: '=SUMIF(A2:A4; "ali*"; B2:B4)' },
+        E3: { formula: '=AVERAGEIF(A2:A4; "ali*"; B2:B4)' },
+        E4: { formula: '=DSUM(A1:B4; "Score"; D1:D2)' },
+      }),
+    );
+    expect(await Effect.runPromise(wildSheet.get("E1"))).toEqual(number(2));
+    expect(await Effect.runPromise(wildSheet.get("E2"))).toEqual(number(40));
+    expect(await Effect.runPromise(wildSheet.get("E3"))).toEqual(number(20));
+    expect(await Effect.runPromise(wildSheet.get("E4"))).toEqual(number(40));
+
+    const regexSheet = await Effect.runPromise(
+      spreadsheet({ criteria: { mode: "regex", caseSensitive: true } }),
+    );
+    await Effect.runPromise(
+      regexSheet.set({
+        A1: text("Alice"),
+        A2: text("alice"),
+        A3: text("Alicia"),
+        B1: { formula: '=COUNTIF(A1:A3; "Ali.*")' },
+      }),
+    );
+    expect(await Effect.runPromise(regexSheet.get("B1"))).toEqual(number(2));
   });
 });

@@ -58,7 +58,7 @@ function fieldKey(name: string): Option.Option<string> {
   return fieldName.test(name) ? Option.some(`field:${name}`) : Option.none();
 }
 function nameKey(name: string): Option.Option<string> {
-  return definedNamePattern.test(name) ? Option.some(`name:${name.toLowerCase()}`) : Option.none();
+  return definedNamePattern.test(name) ? Option.some(`name:${name.toUpperCase()}`) : Option.none();
 }
 function validateDefinedName(name: string): Effect.Effect<string, EvaluationFailure> {
   return Option.match(nameKey(name), {

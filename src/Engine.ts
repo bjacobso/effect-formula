@@ -7,7 +7,7 @@ import {
   sameSheet,
   sheetSpan,
 } from "./Address.js";
-import { matchesCriterion } from "./Criterion.js";
+import { type CriterionMode, type CriterionOptions, matchesCriterion } from "./Criterion.js";
 import type { FunctionSignature } from "./FunctionSignature.js";
 import { numberSequence } from "./NumberSequence.js";
 import type { Ast } from "./Parser.js";
@@ -86,11 +86,13 @@ export const memory = (values: ReadonlyMap<string, Value>) =>
     get: (key: string) =>
       Effect.succeed(values.get(key) ?? error(key.startsWith("name:") ? "#NAME?" : "#REF!")),
   });
+export type { CriterionMode, CriterionOptions };
 export interface EvalOptions extends DateOptions {
   readonly maxSteps?: number;
   readonly maxRangeCells?: number;
   readonly grid?: GridBounds;
   readonly sheetOrder?: ReadonlyArray<string>;
+  readonly criteria?: CriterionOptions;
 }
 export function rangeKeys(
   start: string,
@@ -728,7 +730,7 @@ export function evaluateWithServices<E, R, ER, RR>(
               for (let row = 0; row < sourceKeys.value.length; row++)
                 for (let col = 0; col < sourceKeys.value[row]!.length; col++) {
                   const candidate = scalar(yield* resolver.get(sourceKeys.value[row]![col]!));
-                  if (!matchesCriterion(candidate, criterion)) continue;
+                  if (!matchesCriterion(candidate, criterion, options.criteria)) continue;
                   matched++;
                   if (name === "COUNTIF") continue;
                   const resultKey = resultKeys[row]![col]!;
@@ -871,7 +873,7 @@ export function evaluateWithServices<E, R, ER, RR>(
                 Option.orElse(() => smallDate(name, args, options)),
                 Option.orElse(() => smallFinance(name, args, referenceArguments)),
                 Option.orElse(() => smallLookup(name, args)),
-                Option.orElse(() => smallDatabase(name, args)),
+                Option.orElse(() => smallDatabase(name, args, options.criteria)),
               ),
               () => error("#NAME?"),
             );
