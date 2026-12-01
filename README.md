@@ -1,6 +1,7 @@
 # effect-formula
 
 [![npm version](https://img.shields.io/npm/v/effect-formula.svg)](https://www.npmjs.com/package/effect-formula)
+[![CI](https://github.com/bjacobso/effect-formula/actions/workflows/ci.yml/badge.svg)](https://github.com/bjacobso/effect-formula/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 An Effect-native TypeScript formula engine for spreadsheets, workbooks, and form builders. One parser, value model, function registry, static analyzer, and reactive recalculation session powers both cell grids (`=SUM(A1:A5)`) and named form fields (`=IF([quantity]>0;[price]*[quantity];0)`).
@@ -13,6 +14,12 @@ An Effect-native TypeScript formula engine for spreadsheets, workbooks, and form
 > Requires **Node 22+**. Default dialect uses semicolons (`;`) between arguments; pass `{ dialect: "excel" }` for comma-separated calls.
 
 ---
+
+## Install
+
+```sh
+pnpm add effect-formula effect
+```
 
 ## Quickstart
 
