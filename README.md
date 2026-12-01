@@ -1,5 +1,8 @@
 # effect-formula
 
+[![npm version](https://img.shields.io/npm/v/effect-formula.svg)](https://www.npmjs.com/package/effect-formula)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+
 An Effect-native TypeScript formula engine for spreadsheets, workbooks, and form builders. One parser, value model, function registry, static analyzer, and reactive recalculation session powers both cell grids (`=SUM(A1:A5)`) and named form fields (`=IF([quantity]>0;[price]*[quantity];0)`).
 
 - **Effect-first architecture**: host reference resolvers, custom functions, typed operational failures, and structured cancellation compose as standard Effect services and layers. Formula errors (`#DIV/0!`, `#REF!`, `#NAME?`) stay tagged formula values rather than Effect failures.
