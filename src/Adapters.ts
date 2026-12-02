@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, Ref, Stream } from "effect";
+import { Effect, Layer, Option, Ref, Semaphore, Stream } from "effect";
 import { addressKey, columnLetters, parseAddress, sheetOfKey } from "./Address.js";
 import {
   EvaluationFailure,
@@ -227,7 +227,7 @@ export const createSpreadsheet = (
       formulas: new Map(),
       namedFormulas: new Map(),
     });
-    const semaphore = yield* Effect.makeSemaphore(1);
+    const semaphore = yield* Semaphore.make(1);
     const base = host(session, cellKey, "cell");
     const validateCell = (name: string): Effect.Effect<string, EvaluationFailure> =>
       Option.match(cellKey(name), {
@@ -549,7 +549,7 @@ export const createWorkbook = (
       inputs: new Map(),
       formulas: new Map(),
     });
-    const semaphore = yield* Effect.makeSemaphore(1);
+    const semaphore = yield* Semaphore.make(1);
     const functions = yield* FunctionRegistry;
     const resolver = Layer.succeed(ReferenceResolver, {
       get: (key: string) =>
@@ -806,7 +806,7 @@ export const createWorkbook = (
               .update(updates)
               .pipe(
                 Effect.onError(() =>
-                  Effect.zipRight(Ref.set(state, current), syncSheetOrder(current.order)),
+                  Effect.flatMap(Ref.set(state, current), () => syncSheetOrder(current.order)),
                 ),
               );
             return {
@@ -855,7 +855,7 @@ export const createWorkbook = (
               .update(updates)
               .pipe(
                 Effect.onError(() =>
-                  Effect.zipRight(Ref.set(state, current), syncSheetOrder(current.order)),
+                  Effect.flatMap(Ref.set(state, current), () => syncSheetOrder(current.order)),
                 ),
               );
             return {

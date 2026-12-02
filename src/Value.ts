@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-export const FormulaErrorCode = Schema.Literal(
+export const FormulaErrorCode = Schema.Literals([
   "#DIV/0!",
   "#VALUE!",
   "#REF!",
@@ -9,20 +9,20 @@ export const FormulaErrorCode = Schema.Literal(
   "#CYCLE!",
   "#N/A",
   "#NULL!",
-);
+]);
 export type FormulaErrorCode = typeof FormulaErrorCode.Type;
-export const ScalarSchema = Schema.Union(
+export const ScalarSchema = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("Blank") }),
   Schema.Struct({ _tag: Schema.Literal("Number"), value: Schema.Finite }),
   Schema.Struct({ _tag: Schema.Literal("Text"), value: Schema.String }),
   Schema.Struct({ _tag: Schema.Literal("Boolean"), value: Schema.Boolean }),
   Schema.Struct({ _tag: Schema.Literal("Error"), code: FormulaErrorCode }),
-);
+]);
 export type Scalar = typeof ScalarSchema.Type;
-export const ValueSchema = Schema.Union(
+export const ValueSchema = Schema.Union([
   ScalarSchema,
   Schema.Struct({ _tag: Schema.Literal("Range"), rows: Schema.Array(Schema.Array(ScalarSchema)) }),
-);
+]);
 export type Value = typeof ValueSchema.Type;
 export const blank: Scalar = { _tag: "Blank" };
 export const number = (value: number): Extract<Scalar, { _tag: "Number" | "Error" }> =>

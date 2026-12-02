@@ -1,4 +1,4 @@
-import type { Effect, Either, Option } from "effect";
+import type { Effect, Option, Result } from "effect";
 import { Option as OptionValue } from "effect";
 import type { GridBounds } from "./Address.js";
 import type { CriterionOptions } from "./Criterion.js";
@@ -36,7 +36,7 @@ export interface SpecialCallHelpers<E, R> {
   readonly options: EvalOptions;
   readonly resolveReferenceKeys: (
     node: Ast,
-  ) => Either.Either<readonly (readonly string[])[], FormulaErrorCode>;
+  ) => Result.Result<readonly (readonly string[])[], FormulaErrorCode>;
   readonly referenceKeys: (node: Ast) => Option.Option<readonly (readonly string[])[]>;
   readonly offsetReferenceKeys: (
     source: Ast,

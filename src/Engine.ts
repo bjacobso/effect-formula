@@ -77,9 +77,10 @@ export function evaluate(
   ResolutionFailure | EvaluationFailure,
   ReferenceResolver | FunctionRegistry
 > {
-  return Effect.flatMap(FunctionRegistry, (registry) =>
-    evaluateWithRegistry(ast, registry, options),
-  );
+  return Effect.gen(function* () {
+    const registry = yield* FunctionRegistry;
+    return yield* evaluateWithRegistry(ast, registry, options);
+  });
 }
 
 /** Evaluate with an explicit registry, preserving custom function errors and requirements. */
@@ -88,9 +89,10 @@ export function evaluateWithRegistry<E, R>(
   registry: FunctionRegistryService<E, R>,
   options: EvalOptions = {},
 ): Effect.Effect<Value, ResolutionFailure | EvaluationFailure | E, ReferenceResolver | R> {
-  return Effect.flatMap(ReferenceResolver, (resolver) =>
-    evaluateWithServices(ast, registry, resolver, options),
-  );
+  return Effect.gen(function* () {
+    const resolver = yield* ReferenceResolver;
+    return yield* evaluateWithServices(ast, registry, resolver, options);
+  });
 }
 
 /** Evaluate with explicit services, including a resolver whose failures and requirements are typed. */

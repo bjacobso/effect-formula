@@ -79,19 +79,19 @@ export const formulaInputs = (
 /** Require an explicit host schema for every referenced key. */
 export const formulaInputSchema = (
   ast: Ast,
-  schemas: Readonly<Record<string, Schema.Schema.AnyNoContext>>,
+  schemas: Readonly<Record<string, Schema.Codec<any, any, never, never>>>,
   options: FormulaAnalysisOptions = {},
-): Effect.Effect<Schema.Schema.AnyNoContext, FormulaAnalysisError> =>
+): Effect.Effect<Schema.Codec<any, any, never, never>, FormulaAnalysisError> =>
   Effect.gen(function* () {
     const keys = yield* formulaInputs(ast, options);
-    const fields: Record<string, Schema.Schema.AnyNoContext> = {};
+    const fields: Record<string, Schema.Codec<any, any, never, never>> = {};
     for (const key of keys) {
-      const schema = Option.fromNullable(schemas[key]);
+      const schema = Option.fromNullishOr(schemas[key]);
       if (Option.isNone(schema))
         return yield* Effect.fail(
           new FormulaAnalysisError({ message: `Missing schema for ${key}` }),
         );
       fields[key] = schema.value;
     }
-    return Schema.Struct(fields);
+    return Schema.Struct(fields) as Schema.Codec<any, any, never, never>;
   });

@@ -1,4 +1,4 @@
-import { Either, Option } from "effect";
+import { Option, Result } from "effect";
 import { matchesCriterion } from "./Criterion.js";
 import { numberSequence } from "./NumberSequence.js";
 import { average } from "./Statistics.js";
@@ -51,26 +51,26 @@ function sameShape(
 function extractPairedNumbers(
   first: Value,
   second: Value,
-): Either.Either<
+): Result.Result<
   { readonly xs: readonly number[]; readonly ys: readonly number[] },
   Extract<Scalar, { _tag: "Error" }>
 > {
   const ysRaw = entries(first);
   const xsRaw = entries(second);
-  if (ysRaw.length !== xsRaw.length) return Either.left(error("#N/A"));
+  if (ysRaw.length !== xsRaw.length) return Result.fail(error("#N/A"));
   const xs: number[] = [];
   const ys: number[] = [];
   for (let i = 0; i < ysRaw.length; i++) {
     const y = ysRaw[i]!;
     const x = xsRaw[i]!;
-    if (isError(y)) return Either.left(y);
-    if (isError(x)) return Either.left(x);
+    if (isError(y)) return Result.fail(y);
+    if (isError(x)) return Result.fail(x);
     if (y._tag === "Number" && x._tag === "Number") {
       ys.push(y.value);
       xs.push(x.value);
     }
   }
-  return Either.right({ xs, ys });
+  return Result.succeed({ xs, ys });
 }
 
 function computePercentile(sorted: readonly number[], k: number): number {
@@ -84,14 +84,14 @@ function computePercentile(sorted: readonly number[], k: number): number {
 function linearRegression(
   knownY: Value,
   knownX: Value,
-): Either.Either<
+): Result.Result<
   { readonly slope: number; readonly intercept: number },
   Extract<Scalar, { _tag: "Error" }>
 > {
   const paired = extractPairedNumbers(knownY, knownX);
-  if (Either.isLeft(paired)) return Either.left(paired.left);
-  const { xs, ys } = paired.right;
-  if (xs.length < 2) return Either.left(error("#DIV/0!"));
+  if (Result.isFailure(paired)) return Result.fail(paired.failure);
+  const { xs, ys } = paired.success;
+  if (xs.length < 2) return Result.fail(error("#DIV/0!"));
   const mx = average(xs);
   const my = average(ys);
   let sxx = 0;
@@ -101,9 +101,9 @@ function linearRegression(
     sxx += dx * dx;
     sxy += dx * (ys[i]! - my);
   }
-  if (sxx === 0) return Either.left(error("#DIV/0!"));
+  if (sxx === 0) return Result.fail(error("#DIV/0!"));
   const slope = sxy / sxx;
-  return Either.right({ slope, intercept: my - slope * mx });
+  return Result.succeed({ slope, intercept: my - slope * mx });
 }
 
 function evaluateCriteriaIfs(
@@ -188,8 +188,8 @@ function dispatchMediumStats(
     case "MEDIAN": {
       if (!args.length) return error("#VALUE!");
       const seq = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(seq)) return seq.left;
-      const values = [...seq.right].sort((a, b) => a - b);
+      if (Result.isFailure(seq)) return seq.failure;
+      const values = [...seq.success].sort((a, b) => a - b);
       if (!values.length) return error("#NUM!");
       const mid = Math.floor(values.length / 2);
       return number(values.length % 2 === 1 ? values[mid]! : (values[mid - 1]! + values[mid]!) / 2);
@@ -198,9 +198,9 @@ function dispatchMediumStats(
     case "MODE": {
       if (!args.length) return error("#VALUE!");
       const seq = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(seq)) return seq.left;
+      if (Result.isFailure(seq)) return seq.failure;
       const counts = new Map<number, number>();
-      for (const value of seq.right) {
+      for (const value of seq.success) {
         counts.set(value, (counts.get(value) ?? 0) + 1);
       }
       let bestValue: number | undefined;
@@ -218,11 +218,11 @@ function dispatchMediumStats(
     case "SMALL": {
       if (args.length !== 2) return error("#VALUE!");
       const seq = numberSequence([args[0]!], [referenceArguments[0] ?? false], "propagate");
-      if (Either.isLeft(seq)) return seq.left;
+      if (Result.isFailure(seq)) return seq.failure;
       const kArg = toNumber(scalar(args[1]!));
       if (isError(kArg)) return kArg;
       const k = Math.trunc(kArg.value);
-      const values = [...seq.right];
+      const values = [...seq.success];
       if (k < 1 || k > values.length) return error("#NUM!");
       values.sort((a, b) => (name === "LARGE" ? b - a : a - b));
       return number(values[k - 1]!);
@@ -231,23 +231,23 @@ function dispatchMediumStats(
     case "PERCENTILE": {
       if (args.length !== 2) return error("#VALUE!");
       const seq = numberSequence([args[0]!], [referenceArguments[0] ?? false], "propagate");
-      if (Either.isLeft(seq)) return seq.left;
+      if (Result.isFailure(seq)) return seq.failure;
       const kArg = toNumber(scalar(args[1]!));
       if (isError(kArg)) return kArg;
-      if (kArg.value < 0 || kArg.value > 1 || !seq.right.length) return error("#NUM!");
-      const sorted = [...seq.right].sort((a, b) => a - b);
+      if (kArg.value < 0 || kArg.value > 1 || !seq.success.length) return error("#NUM!");
+      const sorted = [...seq.success].sort((a, b) => a - b);
       return number(computePercentile(sorted, kArg.value));
     }
 
     case "QUARTILE": {
       if (args.length !== 2) return error("#VALUE!");
       const seq = numberSequence([args[0]!], [referenceArguments[0] ?? false], "propagate");
-      if (Either.isLeft(seq)) return seq.left;
+      if (Result.isFailure(seq)) return seq.failure;
       const qArg = toNumber(scalar(args[1]!));
       if (isError(qArg)) return qArg;
       const q = Math.trunc(qArg.value);
-      if (q < 0 || q > 4 || !seq.right.length) return error("#NUM!");
-      const sorted = [...seq.right].sort((a, b) => a - b);
+      if (q < 0 || q > 4 || !seq.success.length) return error("#NUM!");
+      const sorted = [...seq.success].sort((a, b) => a - b);
       return number(computePercentile(sorted, q / 4));
     }
 
@@ -256,13 +256,13 @@ function dispatchMediumStats(
       const target = toNumber(scalar(args[0]!));
       if (isError(target)) return target;
       const seq = numberSequence([args[1]!], [referenceArguments[1] ?? true], "propagate");
-      if (Either.isLeft(seq)) return seq.left;
+      if (Result.isFailure(seq)) return seq.failure;
       const orderArg = args[2] !== undefined ? toNumber(scalar(args[2])) : number(0);
       if (isError(orderArg)) return orderArg;
       const ascending = orderArg.value !== 0;
       let found = false;
       let ahead = 0;
-      for (const value of seq.right) {
+      for (const value of seq.success) {
         if (value === target.value) found = true;
         else if (ascending ? value < target.value : value > target.value) ahead++;
       }
@@ -272,8 +272,8 @@ function dispatchMediumStats(
     case "AVEDEV": {
       if (!args.length) return error("#VALUE!");
       const seq = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(seq)) return seq.left;
-      const values = seq.right;
+      if (Result.isFailure(seq)) return seq.failure;
+      const values = seq.success;
       if (!values.length) return error("#NUM!");
       const mean = average(values);
       return number(average(values.map((value) => Math.abs(value - mean))));
@@ -282,8 +282,8 @@ function dispatchMediumStats(
     case "GEOMEAN": {
       if (!args.length) return error("#VALUE!");
       const seq = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(seq)) return seq.left;
-      const values = seq.right;
+      if (Result.isFailure(seq)) return seq.failure;
+      const values = seq.success;
       if (!values.length) return error("#NUM!");
       const logs: number[] = [];
       for (const value of values) {
@@ -296,8 +296,8 @@ function dispatchMediumStats(
     case "HARMEAN": {
       if (!args.length) return error("#VALUE!");
       const seq = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(seq)) return seq.left;
-      const values = seq.right;
+      if (Result.isFailure(seq)) return seq.failure;
+      const values = seq.success;
       if (!values.length) return error("#NUM!");
       let reciprocalSum = 0;
       for (const value of values) {
@@ -311,15 +311,15 @@ function dispatchMediumStats(
     case "INTERCEPT": {
       if (args.length !== 2) return error("#VALUE!");
       const reg = linearRegression(args[0]!, args[1]!);
-      if (Either.isLeft(reg)) return reg.left;
-      return number(name === "SLOPE" ? reg.right.slope : reg.right.intercept);
+      if (Result.isFailure(reg)) return reg.failure;
+      return number(name === "SLOPE" ? reg.success.slope : reg.success.intercept);
     }
 
     case "CORREL": {
       if (args.length !== 2) return error("#VALUE!");
       const paired = extractPairedNumbers(args[0]!, args[1]!);
-      if (Either.isLeft(paired)) return paired.left;
-      const { xs, ys } = paired.right;
+      if (Result.isFailure(paired)) return paired.failure;
+      const { xs, ys } = paired.success;
       if (xs.length < 2) return error("#DIV/0!");
       const mx = average(xs);
       const my = average(ys);
@@ -340,8 +340,8 @@ function dispatchMediumStats(
     case "COVAR": {
       if (args.length !== 2) return error("#VALUE!");
       const paired = extractPairedNumbers(args[0]!, args[1]!);
-      if (Either.isLeft(paired)) return paired.left;
-      const { xs, ys } = paired.right;
+      if (Result.isFailure(paired)) return paired.failure;
+      const { xs, ys } = paired.success;
       if (!xs.length) return error("#DIV/0!");
       const mx = average(xs);
       const my = average(ys);
@@ -357,8 +357,8 @@ function dispatchMediumStats(
       const x = toNumber(scalar(args[0]!));
       if (isError(x)) return x;
       const reg = linearRegression(args[1]!, args[2]!);
-      if (Either.isLeft(reg)) return reg.left;
-      return number(reg.right.intercept + reg.right.slope * x.value);
+      if (Result.isFailure(reg)) return reg.failure;
+      return number(reg.success.intercept + reg.success.slope * x.value);
     }
 
     case "SUMIFS":

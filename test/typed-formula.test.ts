@@ -32,14 +32,17 @@ const f = typedFormula(
 const product = f.multiply(f.ref("price"), f.ref("quantity"));
 const built = f.if(f.ref("discounted"), f.call(triple, product), product);
 const parsed = f.parse("=IF([discounted];TRIPLE([price]*[quantity]);[price]*[quantity])");
-class Scale extends Context.Tag("typed-formula-test/Scale")<Scale, { readonly factor: number }>() {}
+class Scale extends Context.Service<Scale, { readonly factor: number }>()(
+  "typed-formula-test/Scale",
+) {}
 class ScaleFailure extends Data.TaggedError("ScaleFailure")<{ readonly reason: string }> {}
 const scale = defineFormulaFunction("SCALE", [Schema.Number] as const, Schema.Number, ([value]) =>
-  Effect.flatMap(Scale, ({ factor }) =>
-    factor > 0
-      ? Effect.succeed(value * factor)
-      : Effect.fail(new ScaleFailure({ reason: "factor must be positive" })),
-  ),
+  Effect.gen(function* () {
+    const { factor } = yield* Scale;
+    return factor > 0
+      ? value * factor
+      : yield* Effect.fail(new ScaleFailure({ reason: "factor must be positive" }));
+  }),
 );
 const services = Layer.merge(
   memory(

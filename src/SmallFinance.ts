@@ -1,4 +1,4 @@
-import { Either, Option } from "effect";
+import { Option, Result } from "effect";
 import { numberSequence } from "./NumberSequence.js";
 import type { Scalar, Value } from "./Value.js";
 import { error, isError, number, scalar, toNumber } from "./Value.js";
@@ -101,22 +101,25 @@ function evaluateFinance(
     const rate = toNumber(scalar(args[0]!));
     if (isError(rate)) return rate;
     const values = numberSequence(args.slice(1), referenceArguments.slice(1), "propagate");
-    if (Either.isLeft(values)) return values.left;
-    if (rate.value === -1 && values.right.length > 0) return error("#DIV/0!");
+    if (Result.isFailure(values)) return values.failure;
+    if (rate.value === -1 && values.success.length > 0) return error("#DIV/0!");
     return cleanNumber(
-      values.right.reduce((sum, value, index) => sum + value / (1 + rate.value) ** (index + 1), 0),
+      values.success.reduce(
+        (sum, value, index) => sum + value / (1 + rate.value) ** (index + 1),
+        0,
+      ),
     );
   }
   if (name === "IRR") {
     if (args.length < 1 || args.length > 2) return error("#VALUE!");
     const values = numberSequence(args.slice(0, 1), referenceArguments.slice(0, 1), "propagate");
-    if (Either.isLeft(values)) return values.left;
+    if (Result.isFailure(values)) return values.failure;
     const guess = args[1] !== undefined ? toNumber(scalar(args[1])) : number(0.1);
     if (isError(guess)) return guess;
-    if (!values.right.some((value) => value > 0) || !values.right.some((value) => value < 0))
+    if (!values.success.some((value) => value > 0) || !values.success.some((value) => value < 0))
       return error("#NUM!");
-    const firstNonZero = values.right.findIndex((value) => value !== 0);
-    const flows = firstNonZero > 0 ? values.right.slice(firstNonZero) : values.right;
+    const firstNonZero = values.success.findIndex((value) => value !== 0);
+    const flows = firstNonZero > 0 ? values.success.slice(firstNonZero) : values.success;
     const scale = flows.reduce((sum, value) => sum + Math.abs(value), 0);
     return solve(
       (rate) => flows.reduce((sum, value, index) => sum + value / (1 + rate) ** index, 0),

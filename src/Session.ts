@@ -1,4 +1,4 @@
-import { Deferred, Effect, Option, PubSub, Ref, Schema, Stream } from "effect";
+import { Deferred, Effect, Option, PubSub, Ref, Result, Schema, Semaphore, Stream } from "effect";
 import { type GridBounds, parseAddress, sheetOfKey } from "./Address.js";
 import {
   type EvalOptions,
@@ -41,7 +41,7 @@ export interface FormulaSession<E = EvaluationFailure, R = never> {
 export type CancellationPolicy = "queue" | "supersede";
 export interface SessionOptions extends ParseOptions, EvalOptions {
   /** Validate tagged input values against these decoded host schemas on every update. */
-  readonly inputSchemas?: Readonly<Record<string, Schema.Schema.AnyNoContext>>;
+  readonly inputSchemas?: Readonly<Record<string, Schema.Codec<any, any, never, never>>>;
   /**
    * Concurrency policy for overlapping updates.
    * - `"queue"` (default): serializes concurrent updates in arrival order.
@@ -158,7 +158,7 @@ export const createSessionWithRegistry = <E, R>(
     const volatileFunctions = new Set<string>(DEFAULT_VOLATILE_FUNCTIONS);
     for (const name of options.volatileFunctions ?? []) volatileFunctions.add(name.toUpperCase());
     const external = yield* ReferenceResolver;
-    const semaphore = yield* Effect.makeSemaphore(1);
+    const semaphore = yield* Semaphore.make(1);
     const pubsub = yield* PubSub.unbounded<Revision>();
     const changes = Stream.fromPubSub(pubsub);
     const state = yield* Ref.make<SessionState>({
@@ -207,14 +207,14 @@ export const createSessionWithRegistry = <E, R>(
           touched.add(entry.key);
           switch (entry._tag) {
             case "Input": {
-              const decoded = Schema.decodeUnknownEither(ValueSchema)(entry.value);
-              if (decoded._tag === "Left")
+              const decoded = Schema.decodeUnknownResult(ValueSchema)(entry.value);
+              if (Result.isFailure(decoded))
                 return yield* Effect.fail(
                   new EvaluationFailure({ message: `Invalid value at ${entry.key}` }),
                 );
-              if (decoded.right._tag === "Range") {
-                const width = decoded.right.rows[0]?.length ?? 0;
-                if (!width || decoded.right.rows.some((row) => row.length !== width))
+              if (decoded.success._tag === "Range") {
+                const width = decoded.success.rows[0]?.length ?? 0;
+                if (!width || decoded.success.rows.some((row) => row.length !== width))
                   return yield* Effect.fail(
                     new EvaluationFailure({ message: `Invalid range at ${entry.key}` }),
                   );
@@ -222,26 +222,26 @@ export const createSessionWithRegistry = <E, R>(
               const inputSchema = options.inputSchemas?.[entry.key];
               if (inputSchema) {
                 const raw =
-                  decoded.right._tag === "Number" ||
-                  decoded.right._tag === "Text" ||
-                  decoded.right._tag === "Boolean"
-                    ? decoded.right.value
+                  decoded.success._tag === "Number" ||
+                  decoded.success._tag === "Text" ||
+                  decoded.success._tag === "Boolean"
+                    ? decoded.success.value
                     : undefined;
-                const checked = Schema.decodeUnknownEither(inputSchema)(raw);
+                const checked = Schema.decodeUnknownResult(inputSchema)(raw);
                 if (
-                  checked._tag === "Left" ||
-                  (typeof checked.right === "number" && decoded.right._tag !== "Number") ||
-                  (typeof checked.right === "string" && decoded.right._tag !== "Text") ||
-                  (typeof checked.right === "boolean" && decoded.right._tag !== "Boolean") ||
-                  (typeof checked.right !== "number" &&
-                    typeof checked.right !== "string" &&
-                    typeof checked.right !== "boolean")
+                  Result.isFailure(checked) ||
+                  (typeof checked.success === "number" && decoded.success._tag !== "Number") ||
+                  (typeof checked.success === "string" && decoded.success._tag !== "Text") ||
+                  (typeof checked.success === "boolean" && decoded.success._tag !== "Boolean") ||
+                  (typeof checked.success !== "number" &&
+                    typeof checked.success !== "string" &&
+                    typeof checked.success !== "boolean")
                 )
                   return yield* Effect.fail(
                     new EvaluationFailure({ message: `Input schema rejected ${entry.key}` }),
                   );
               }
-              nextInputs.set(entry.key, decoded.right);
+              nextInputs.set(entry.key, decoded.success);
               nextFormulas.delete(entry.key);
               nextResults.delete(entry.key);
               nextVolatile.delete(entry.key);

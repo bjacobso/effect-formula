@@ -39,7 +39,7 @@ describe("session cancellation policy", () => {
             Effect.provide(Layer.merge(resolver, emptyFunctions)),
           );
 
-          const f1 = yield* Effect.fork(
+          const f1 = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:A1", formula: "=Z1+1" }]).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
@@ -50,7 +50,7 @@ describe("session cancellation policy", () => {
           );
           yield* Deferred.await(started);
 
-          const f2 = yield* Effect.fork(
+          const f2 = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:B1", formula: "=A1*2" }]).pipe(
               Effect.tap(() =>
                 Effect.sync(() => {
@@ -60,7 +60,7 @@ describe("session cancellation policy", () => {
             ),
           );
 
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
           yield* Deferred.succeed(gate, undefined);
 
           const r1 = yield* Fiber.join(f1);
@@ -107,15 +107,15 @@ describe("session cancellation policy", () => {
             Effect.provide(memory(new Map())),
           );
 
-          const f1 = yield* Effect.fork(
+          const f1 = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:A1", formula: "=DELAYED(1)" }]),
           );
           yield* Deferred.await(started);
 
-          const f2 = yield* Effect.fork(
+          const f2 = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:A1", formula: "=DELAYED(2)" }]),
           );
-          yield* Effect.yieldNow();
+          yield* Effect.yieldNow;
           yield* Deferred.succeed(gate, undefined);
 
           const r1 = yield* Fiber.join(f1);
@@ -155,7 +155,7 @@ describe("session cancellation policy", () => {
             Effect.provide(Layer.merge(resolver, emptyFunctions)),
           );
 
-          const f1 = yield* Effect.fork(
+          const f1 = yield* Effect.forkChild(
             session.update([
               { _tag: "Input", key: "cell:Y1", value: number(999) },
               { _tag: "Formula", key: "cell:A1", formula: "=Z1+1" },
@@ -177,7 +177,7 @@ describe("session cancellation policy", () => {
         }),
       );
 
-      expect(Exit.isInterrupted(result.exit1)).toBe(true);
+      expect(Exit.hasInterrupts(result.exit1)).toBe(true);
       expect(result.wasInterrupted).toBe(true);
       expect(result.r2.revision).toBe(1);
       expect(result.current).toEqual(number(21));
@@ -209,7 +209,7 @@ describe("session cancellation policy", () => {
             cancellation: "supersede",
           }).pipe(Effect.provide(memory(new Map())));
 
-          const f1 = yield* Effect.fork(
+          const f1 = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:A1", formula: "=SLOWFN()" }]),
           );
           yield* Deferred.await(started);
@@ -223,7 +223,7 @@ describe("session cancellation policy", () => {
         }),
       );
 
-      expect(Exit.isInterrupted(result.exit1)).toBe(true);
+      expect(Exit.hasInterrupts(result.exit1)).toBe(true);
       expect(result.interruptCount).toBe(1);
       expect(result.r2.revision).toBe(1);
       expect(result.val).toEqual(number(42));
@@ -262,12 +262,12 @@ describe("session cancellation policy", () => {
             Effect.provide(Layer.merge(resolver, emptyFunctions)),
           );
 
-          const f1 = yield* Effect.fork(
+          const f1 = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:A1", formula: "=SLOW1+1" }]),
           );
           yield* Deferred.await(started1);
 
-          const f2 = yield* Effect.fork(
+          const f2 = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:A1", formula: "=SLOW2+2" }]),
           );
           yield* Deferred.await(started2);
@@ -285,8 +285,8 @@ describe("session cancellation policy", () => {
         }),
       );
 
-      expect(Exit.isInterrupted(result.exit1)).toBe(true);
-      expect(Exit.isInterrupted(result.exit2)).toBe(true);
+      expect(Exit.hasInterrupts(result.exit1)).toBe(true);
+      expect(Exit.hasInterrupts(result.exit2)).toBe(true);
       expect(result.keys).toEqual(["cell:SLOW1", "cell:SLOW2"]);
       expect(result.r3.revision).toBe(1);
       expect(result.snap.get("cell:A1")).toEqual(number(123));
@@ -312,7 +312,7 @@ describe("session cancellation policy", () => {
       );
 
       expect(Exit.isFailure(result.badExit)).toBe(true);
-      expect(Exit.isInterrupted(result.badExit)).toBe(false);
+      expect(Exit.hasInterrupts(result.badExit)).toBe(false);
       expect(result.after.revision).toBe(2);
       expect(result.b1).toEqual(number(20));
     });
@@ -349,14 +349,15 @@ describe("session cancellation policy", () => {
             ]);
 
             // Start slow update and interrupt it externally mid-flight
-            const fiber = yield* Effect.fork(
+            const fiber = yield* Effect.forkChild(
               session.update([
                 { _tag: "Input", key: "cell:A1", value: number(999) },
                 { _tag: "Formula", key: "cell:C1", formula: "=Z1+1" },
               ]),
             );
             yield* Deferred.await(started);
-            const interruptExit = yield* Fiber.interrupt(fiber);
+            yield* Fiber.interrupt(fiber);
+            const interruptExit = yield* Fiber.await(fiber);
 
             // Verify prior state is intact and session is not deadlocked
             const a1Before = yield* session.get("cell:A1");
@@ -384,7 +385,7 @@ describe("session cancellation policy", () => {
         );
 
         expect(result.r1.revision).toBe(1);
-        expect(Exit.isInterrupted(result.interruptExit)).toBe(true);
+        expect(Exit.hasInterrupts(result.interruptExit)).toBe(true);
         expect(result.wasInterrupted).toBe(true);
         expect(result.a1Before).toEqual(number(10));
         expect(result.b1Before).toEqual(number(15));

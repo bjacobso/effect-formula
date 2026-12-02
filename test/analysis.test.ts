@@ -1,4 +1,4 @@
-import { Effect, Either, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { formulaInputSchema, formulaInputs, parseSync } from "../src/index.js";
 
@@ -24,9 +24,9 @@ describe("formula input analysis", () => {
     expect(
       await Effect.runPromise(formulaInputs(wholeColumn, { grid: { rows: 2, columns: 2 } })),
     ).toEqual(["cell:A1", "cell:A2"]);
-    expect(Either.isLeft(await Effect.runPromise(Effect.either(formulaInputs(wholeColumn))))).toBe(
-      true,
-    );
+    expect(
+      Result.isFailure(await Effect.runPromise(Effect.result(formulaInputs(wholeColumn)))),
+    ).toBe(true);
   });
 
   it("includes the aligned result cells of conditional aggregates", async () => {
@@ -50,22 +50,22 @@ describe("formula input analysis", () => {
       }),
     );
     expect(
-      Either.isRight(
-        Schema.decodeUnknownEither(schema)({ "field:price": 12, "field:quantity": 3 }),
+      Result.isSuccess(
+        Schema.decodeUnknownResult(schema)({ "field:price": 12, "field:quantity": 3 }),
       ),
     ).toBe(true);
     expect(
-      Either.isLeft(
-        Schema.decodeUnknownEither(schema)({ "field:price": "12", "field:quantity": 3 }),
+      Result.isFailure(
+        Schema.decodeUnknownResult(schema)({ "field:price": "12", "field:quantity": 3 }),
       ),
     ).toBe(true);
-    expect(Either.isLeft(Schema.decodeUnknownEither(schema)({ "field:price": 12 }))).toBe(true);
+    expect(Result.isFailure(Schema.decodeUnknownResult(schema)({ "field:price": 12 }))).toBe(true);
     const missing = await Effect.runPromise(
-      Effect.either(formulaInputSchema(ast, { "field:price": Schema.Number })),
+      Effect.result(formulaInputSchema(ast, { "field:price": Schema.Number })),
     );
     expect(missing).toMatchObject({
-      _tag: "Left",
-      left: { _tag: "FormulaAnalysisError", message: "Missing schema for field:quantity" },
+      _tag: "Failure",
+      failure: { _tag: "FormulaAnalysisError", message: "Missing schema for field:quantity" },
     });
   });
 });

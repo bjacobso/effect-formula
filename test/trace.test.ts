@@ -317,13 +317,13 @@ describe("evaluateWithTrace", () => {
     expect(nameErr.value).toEqual(error("#NAME?"));
 
     const stepFail = await Effect.runPromise(
-      Effect.either(
+      Effect.result(
         evaluateFormulaWithTrace("=1+2+3+4", { maxSteps: 2 }).pipe(Effect.provide(makeLayer())),
       ),
     );
-    expect(stepFail._tag).toBe("Left");
-    if (stepFail._tag === "Left") {
-      expect(stepFail.left).toBeInstanceOf(EvaluationFailure);
+    expect(stepFail._tag).toBe("Failure");
+    if (stepFail._tag === "Failure") {
+      expect(stepFail.failure).toBeInstanceOf(EvaluationFailure);
     }
   });
 

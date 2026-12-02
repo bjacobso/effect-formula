@@ -1,4 +1,4 @@
-import { Chunk, Effect, Fiber, Option, Schema, Stream } from "effect";
+import { Effect, Fiber, Option, Schema, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   blank,
@@ -309,12 +309,14 @@ describe("createNamedEngine (stateful incremental)", () => {
     const revisions = await Effect.runPromise(
       Effect.gen(function* () {
         const engine = yield* createNamedEngine({ bindMissing: "all" });
-        const collector = yield* Effect.fork(Stream.runCollect(Stream.take(engine.changes, 3)));
+        const collector = yield* Effect.forkChild(
+          Stream.runCollect(Stream.take(engine.changes, 3)),
+        );
         yield* Effect.sleep("10 millis");
         yield* engine.setFormula("score.total", "=form.a + form.b");
         yield* engine.setValue("form.a", 10);
         yield* engine.setValues({ "form.b": 15 });
-        return Chunk.toReadonlyArray(yield* Fiber.join(collector));
+        return yield* Fiber.join(collector);
       }),
     );
 
@@ -364,7 +366,7 @@ describe("createNamedEngine (stateful incremental)", () => {
   it("handles validation, parse errors, throwing converters, input schemas, and cycles cleanly", async () => {
     const engine = await Effect.runPromise(
       createNamedEngine({
-        inputSchemas: { "form.age": Schema.Number.pipe(Schema.greaterThanOrEqualTo(0)) },
+        inputSchemas: { "form.age": Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)) },
       }),
     );
 

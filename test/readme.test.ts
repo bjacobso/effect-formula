@@ -148,7 +148,7 @@ describe("README examples", () => {
       get: (key: string) =>
         key === "cell:Z1"
           ? Deferred.succeed(started, undefined).pipe(
-              Effect.zipRight(Deferred.await(gate)),
+              Effect.flatMap(() => Deferred.await(gate)),
               Effect.as(number(1)),
             )
           : Effect.succeed(number(42)),
@@ -170,7 +170,7 @@ describe("README examples", () => {
     );
     const staleExit = await Effect.runPromise(Fiber.await(stale));
 
-    expect(Exit.isInterrupted(staleExit)).toBe(true);
+    expect(Exit.hasInterrupts(staleExit)).toBe(true);
     expect(latest.changed.get("cell:A1")).toEqual(number(43));
     expect(await Effect.runPromise(session.get("cell:A1"))).toEqual(number(43));
   });
@@ -187,7 +187,7 @@ describe("README examples", () => {
       }),
     );
     const decoded = await Effect.runPromise(
-      Schema.decodeUnknown(inputSchema)({ "field:price": 12, "field:quantity": 3 }),
+      Schema.decodeUnknownEffect(inputSchema)({ "field:price": 12, "field:quantity": 3 }),
     );
     expect(decoded).toEqual({ "field:price": 12, "field:quantity": 3 });
 

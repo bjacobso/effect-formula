@@ -1,4 +1,4 @@
-import { Effect, Either, Option } from "effect";
+import { Effect, Option, Result } from "effect";
 import { addressKey, columnLetters, parseAddress } from "../Address.js";
 import { type FunctionPack, mergePacks, type SpecialCallHelpers } from "../FunctionPack.js";
 import {
@@ -127,8 +127,8 @@ function evaluateMediumLookupSpecial<E, R>(
       Effect.gen(function* () {
         if (args.length < 3 || args.length > 5) return error("#VALUE!");
         const baseKeys = helpers.resolveReferenceKeys(args[0]!);
-        if (Either.isLeft(baseKeys)) return error(baseKeys.left);
-        const topLeftKey = baseKeys.right[0]?.[0];
+        if (Result.isFailure(baseKeys)) return error(baseKeys.failure);
+        const topLeftKey = baseKeys.success[0]?.[0];
         if (!topLeftKey) return error("#REF!");
         const topLeft = parseAddress(topLeftKey);
         if (Option.isNone(topLeft) || topLeft.value.kind !== "cell") return error("#REF!");
@@ -136,8 +136,8 @@ function evaluateMediumLookupSpecial<E, R>(
         const colOffsetArg = toNumber(scalar(yield* helpers.visit(args[2]!)));
         if (isError(rowOffsetArg)) return rowOffsetArg;
         if (isError(colOffsetArg)) return colOffsetArg;
-        let height = baseKeys.right.length;
-        let width = baseKeys.right[0]?.length ?? 1;
+        let height = baseKeys.success.length;
+        let width = baseKeys.success[0]?.length ?? 1;
         if (args[3] && args[3]._tag !== "Missing") {
           const heightArg = toNumber(scalar(yield* helpers.visit(args[3])));
           if (isError(heightArg)) return heightArg;

@@ -1,4 +1,4 @@
-import { Effect, Either, Option } from "effect";
+import { Effect, Option, Result } from "effect";
 import { parseAddress } from "./Address.js";
 import {
   type EvalOptions,
@@ -60,28 +60,28 @@ function resolveReferenceKeys(
   max = 10000,
   grid?: EvalOptions["grid"],
   sheetOrder?: ReadonlyArray<string>,
-): Either.Either<readonly (readonly string[])[], FormulaErrorCode> {
+): Result.Result<readonly (readonly string[])[], FormulaErrorCode> {
   if (node._tag === "Reference") {
     return Option.isSome(parseAddress(node.key)) && node.key.startsWith("cell:")
-      ? Either.right([[node.key]])
-      : Either.left("#VALUE!");
+      ? Result.succeed([[node.key]])
+      : Result.fail("#VALUE!");
   }
   if (node._tag === "Range") {
     const keys = rangeKeys(node.start, node.end, max, grid, sheetOrder);
-    return Option.isSome(keys) ? Either.right(keys.value) : Either.left("#REF!");
+    return Option.isSome(keys) ? Result.succeed(keys.value) : Result.fail("#REF!");
   }
   if (node._tag === "Binary" && node.operator === "!") {
     const left = resolveReferenceKeys(node.left, max, grid, sheetOrder);
-    if (Either.isLeft(left)) return left;
+    if (Result.isFailure(left)) return left;
     const right = resolveReferenceKeys(node.right, max, grid, sheetOrder);
-    if (Either.isLeft(right)) return right;
-    const rightKeys = new Set(right.right.flat());
-    const common = left.right
+    if (Result.isFailure(right)) return right;
+    const rightKeys = new Set(right.success.flat());
+    const common = left.success
       .map((row) => row.filter((key) => rightKeys.has(key)))
       .filter((row) => row.length > 0);
-    return common.length > 0 ? Either.right(common) : Either.left("#NULL!");
+    return common.length > 0 ? Result.succeed(common) : Result.fail("#NULL!");
   }
-  return Either.left("#VALUE!");
+  return Result.fail("#VALUE!");
 }
 
 function makeResult(
@@ -217,7 +217,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
               return makeResult(node, error("#NAME?"), []);
             }
 
-            const custom = Option.fromNullable(registry.functions.get(name));
+            const custom = Option.fromNullishOr(registry.functions.get(name));
             if (Option.isSome(custom)) {
               const args: Value[] = [];
               const children: EvaluationTrace[] = [];
@@ -531,10 +531,10 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
                 options.grid,
                 options.sheetOrder,
               );
-              if (Either.isLeft(baseKeys)) {
-                return makeResult(node, error(baseKeys.left), []);
+              if (Result.isFailure(baseKeys)) {
+                return makeResult(node, error(baseKeys.failure), []);
               }
-              const topLeftKey = baseKeys.right[0]?.[0];
+              const topLeftKey = baseKeys.success[0]?.[0];
               if (!topLeftKey) {
                 return makeResult(node, error("#REF!"), []);
               }
@@ -636,15 +636,15 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
                   options.grid,
                   options.sheetOrder,
                 );
-                if (Either.isLeft(intersected)) {
-                  return makeResult(node, error(intersected.left), children);
+                if (Result.isFailure(intersected)) {
+                  return makeResult(node, error(intersected.failure), children);
                 }
                 return makeResult(
                   node,
                   number(
                     name === "ROWS"
-                      ? intersected.right.length
-                      : (intersected.right[0]?.length ?? 0),
+                      ? intersected.success.length
+                      : (intersected.success[0]?.length ?? 0),
                   ),
                   children,
                 );

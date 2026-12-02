@@ -1,4 +1,4 @@
-import { Either, Option } from "effect";
+import { Option, Result } from "effect";
 import type { DateOptions } from "./SmallDate.js";
 import type { Scalar, Value } from "./Value.js";
 import {
@@ -221,17 +221,17 @@ function computeDays360(s1: number, s2: number, european: boolean, origin: numbe
 function collectHolidays(
   arg: Value | undefined,
   origin: number,
-): Either.Either<ReadonlySet<number>, Extract<Scalar, { _tag: "Error" }>> {
+): Result.Result<ReadonlySet<number>, Extract<Scalar, { _tag: "Error" }>> {
   const holidays = new Set<number>();
-  if (arg === undefined) return Either.right(holidays);
+  if (arg === undefined) return Result.succeed(holidays);
   for (const entry of entries(arg)) {
-    if (isError(entry)) return Either.left(entry);
+    if (isError(entry)) return Result.fail(entry);
     if (entry._tag === "Blank") continue;
     const serial = toDateSerial(entry, origin);
-    if (isError(serial)) return Either.left(serial);
+    if (isError(serial)) return Result.fail(serial);
     holidays.add(Math.floor(serial.value));
   }
-  return Either.right(holidays);
+  return Result.succeed(holidays);
 }
 
 function isoWeekNumber(serial: number, origin: number): number {
@@ -364,8 +364,8 @@ function dispatchMediumDate(name: string, args: readonly Value[], options: DateO
       if (isError(start)) return start;
       if (isError(end)) return end;
       const holidays = collectHolidays(args[2], origin);
-      if (Either.isLeft(holidays)) return holidays.left;
-      const holidaySet = holidays.right;
+      if (Result.isFailure(holidays)) return holidays.failure;
+      const holidaySet = holidays.success;
       const s = Math.floor(start.value);
       const e = Math.floor(end.value);
       const sign = s <= e ? 1 : -1;
@@ -396,8 +396,8 @@ function dispatchMediumDate(name: string, args: readonly Value[], options: DateO
       if (isError(start)) return start;
       if (isError(days)) return days;
       const holidays = collectHolidays(args[2], origin);
-      if (Either.isLeft(holidays)) return holidays.left;
-      const holidaySet = holidays.right;
+      if (Result.isFailure(holidays)) return holidays.failure;
+      const holidaySet = holidays.success;
       let current = Math.floor(start.value);
       let remaining = Math.trunc(days.value);
       if (remaining === 0) return number(current);

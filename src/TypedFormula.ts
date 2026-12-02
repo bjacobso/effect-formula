@@ -1,4 +1,4 @@
-import { Data, Effect, Option, Schema } from "effect";
+import { Data, Effect, Option, Result, Schema } from "effect";
 import { type GridBounds, parseAddress, sheetOfKey } from "./Address.js";
 import {
   type CustomFunction,
@@ -20,10 +20,11 @@ import {
 } from "./Session.js";
 import { bool, error, number, text, type Value } from "./Value.js";
 
+type AnyNoContextSchema = Schema.Codec<any, any, never, never>;
 type PrimitiveSchema = typeof Schema.Number | typeof Schema.String | typeof Schema.Boolean;
 type ScalarValue = number | string | boolean;
-type SchemaValue<S> = S extends Schema.Schema<infer A, infer _I, infer _R> ? A : never;
-type Fields = Readonly<Record<string, Schema.Schema.AnyNoContext>>;
+type SchemaValue<S> = S extends Schema.Schema<infer A> ? A : never;
+type Fields = Readonly<Record<string, AnyNoContextSchema>>;
 type NumericKeys<F extends Fields> = {
   [K in keyof F]: SchemaValue<F[K]> extends number ? K : never;
 }[keyof F] &
@@ -50,13 +51,13 @@ export interface Expression<out T> {
 
 const expression = <T>(ast: Ast): Expression<T> => ({ ast }) as Expression<T>;
 
-function category(schema: Schema.Schema.AnyNoContext): FormulaType | undefined {
+function category(schema: AnyNoContextSchema): FormulaType | undefined {
   switch (schema.ast._tag) {
-    case "NumberKeyword":
+    case "Number":
       return "Number";
-    case "StringKeyword":
+    case "String":
       return "Text";
-    case "BooleanKeyword":
+    case "Boolean":
       return "Boolean";
     default:
       return undefined;
@@ -115,19 +116,17 @@ export class FormulaFunction<
         if (value._tag === "Error") return Effect.succeed(value);
         const expected = category(this.parameters[index]!);
         if (value._tag !== expected) return Effect.succeed(error("#VALUE!"));
-        const result = Schema.decodeUnknownEither(
-          this.parameters[index]! as Schema.Schema.AnyNoContext,
-        )(raw(value));
-        if (result._tag === "Left") return Effect.succeed(error("#VALUE!"));
-        decoded.push(result.right);
+        const result = Schema.decodeUnknownResult(this.parameters[index]! as AnyNoContextSchema)(
+          raw(value),
+        );
+        if (Result.isFailure(result)) return Effect.succeed(error("#VALUE!"));
+        decoded.push(result.success);
       }
       return Effect.flatMap(this.run(decoded as Arguments<P>), (output) => {
-        const result = Schema.decodeUnknownEither(this.returns as Schema.Schema.AnyNoContext)(
-          output,
-        );
-        return result._tag === "Left"
+        const result = Schema.decodeUnknownResult(this.returns as AnyNoContextSchema)(output);
+        return Result.isFailure(result)
           ? Effect.succeed(error("#VALUE!"))
-          : Effect.succeed(tagged(result.right, this.signature.returns));
+          : Effect.succeed(tagged(result.success, this.signature.returns));
       });
     };
   }
@@ -192,10 +191,10 @@ function decodeValues(
     const type = category(schema);
     if (!type)
       return Effect.fail(new EvaluationFailure({ message: `Unsupported schema for ${name}` }));
-    const decoded = Schema.decodeUnknownEither(schema)(rawValue);
-    if (decoded._tag === "Left")
+    const decoded = Schema.decodeUnknownResult(schema)(rawValue);
+    if (Result.isFailure(decoded))
       return Effect.fail(new EvaluationFailure({ message: `Invalid value for ${name}` }));
-    const value = tagged(decoded.right, type);
+    const value = tagged(decoded.success, type);
     if (value._tag !== type)
       return Effect.fail(new EvaluationFailure({ message: `Invalid value for ${name}` }));
     values.set(keyOf(name), value);
@@ -315,7 +314,7 @@ export function typedFormula<
       ([name, schema]) => [`cell:${name.toUpperCase()}`, category(schema)] as const,
     ),
   ]);
-  const inputSchemas: Readonly<Record<string, Schema.Schema.AnyNoContext>> = Object.fromEntries([
+  const inputSchemas: Readonly<Record<string, AnyNoContextSchema>> = Object.fromEntries([
     ...Object.entries(fields).map(([name, schema]) => [`field:${name}`, schema] as const),
     ...Object.entries(cellSchemas).map(
       ([name, schema]) => [`cell:${name.toUpperCase()}`, schema] as const,

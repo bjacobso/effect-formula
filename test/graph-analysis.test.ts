@@ -1,4 +1,4 @@
-import { Effect, Either } from "effect";
+import { Effect, Result } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   analyzeFormulaGraph,
@@ -180,9 +180,9 @@ describe("formula graph type analysis", () => {
       ],
     });
     const unbounded = await Effect.runPromise(
-      Effect.either(analyzeFormulaGraph(new Map([["cell:B1", parseSync("=SUM([.A:.A])")]]), {})),
+      Effect.result(analyzeFormulaGraph(new Map([["cell:B1", parseSync("=SUM([.A:.A])")]]), {})),
     );
-    expect(Either.isLeft(unbounded)).toBe(true);
+    expect(Result.isFailure(unbounded)).toBe(true);
   });
 
   it("handles empty graphs and constant formulas", async () => {
@@ -245,12 +245,12 @@ describe("formula graph type analysis", () => {
     expect(boundedRow.cycles).toEqual([]);
 
     const unboundedRow = await Effect.runPromise(
-      Effect.either(analyzeFormulaGraph(new Map([["cell:A2", parseSync("=SUM([.1:.1])")]]), {})),
+      Effect.result(analyzeFormulaGraph(new Map([["cell:A2", parseSync("=SUM([.1:.1])")]]), {})),
     );
-    expect(Either.isLeft(unboundedRow)).toBe(true);
+    expect(Result.isFailure(unboundedRow)).toBe(true);
 
     const tooLarge = await Effect.runPromise(
-      Effect.either(
+      Effect.result(
         analyzeFormulaGraph(
           new Map([["cell:B1", parseSync("=SUM([.A:.A])")]]),
           {},
@@ -258,7 +258,7 @@ describe("formula graph type analysis", () => {
         ),
       ),
     );
-    expect(Either.isLeft(tooLarge)).toBe(true);
+    expect(Result.isFailure(tooLarge)).toBe(true);
 
     const selfRangeCycle = await Effect.runPromise(
       analyzeFormulaGraph(

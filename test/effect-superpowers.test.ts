@@ -1,4 +1,4 @@
-import { Chunk, Deferred, Effect, Exit, Fiber, Layer, Ref, Stream, Tracer } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Ref, Stream, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 import { formatFormula } from "../src/Formatter.js";
 import {
@@ -28,25 +28,25 @@ function makeRecordingTracer(): {
 } {
   const spans: RecordedSpan[] = [];
   const tracer = Tracer.make({
-    span(name, parent, context, links, startTime, kind, options) {
+    span(options) {
       const record: RecordedSpan = {
-        name,
-        attributes: new Map(Object.entries(options?.attributes ?? {})),
+        name: options.name,
+        attributes: new Map(),
         ended: false,
       };
       spans.push(record);
       return {
         _tag: "Span",
-        name,
+        name: options.name,
         spanId: `span-${spans.length}`,
         traceId: "trace-test",
-        parent,
-        context,
-        links,
-        status: { _tag: "Started", startTime },
+        parent: options.parent,
+        annotations: options.annotations,
+        links: options.links,
+        status: { _tag: "Started", startTime: options.startTime },
         attributes: record.attributes,
-        sampled: true,
-        kind,
+        sampled: options.sampled,
+        kind: options.kind,
         end() {
           record.ended = true;
         },
@@ -56,9 +56,6 @@ function makeRecordingTracer(): {
         event() {},
         addLinks() {},
       };
-    },
-    context(f) {
-      return f();
     },
   });
   return { spans, tracer };
@@ -74,8 +71,8 @@ describe("Effect-native superpowers", () => {
           );
           const changes = session.changes!;
 
-          const sub1 = yield* Effect.fork(changes.pipe(Stream.take(2), Stream.runCollect));
-          const sub2 = yield* Effect.fork(changes.pipe(Stream.take(2), Stream.runCollect));
+          const sub1 = yield* Effect.forkChild(changes.pipe(Stream.take(2), Stream.runCollect));
+          const sub2 = yield* Effect.forkChild(changes.pipe(Stream.take(2), Stream.runCollect));
           // Let both subscribers attach to the underlying PubSub
           yield* Effect.sleep("15 millis");
 
@@ -85,8 +82,8 @@ describe("Effect-native superpowers", () => {
           ]);
           yield* session.update([{ _tag: "Input", key: "cell:A1", value: number(15) }]);
 
-          const events1 = Chunk.toReadonlyArray(yield* Fiber.join(sub1));
-          const events2 = Chunk.toReadonlyArray(yield* Fiber.join(sub2));
+          const events1 = yield* Fiber.join(sub1);
+          const events2 = yield* Fiber.join(sub2);
           return { events1, events2 };
         }),
       );
@@ -114,7 +111,9 @@ describe("Effect-native superpowers", () => {
             volatileFunctions: ["TICK"],
           }).pipe(Effect.provide(memory(new Map())));
 
-          const sub = yield* Effect.fork(session.changes!.pipe(Stream.take(2), Stream.runCollect));
+          const sub = yield* Effect.forkChild(
+            session.changes!.pipe(Stream.take(2), Stream.runCollect),
+          );
           yield* Effect.sleep("15 millis");
 
           // Revision 1: initial formula
@@ -129,7 +128,7 @@ describe("Effect-native superpowers", () => {
           const updated = yield* session.recalculateVolatile();
           expect(updated.revision).toBe(2);
 
-          return Chunk.toReadonlyArray(yield* Fiber.join(sub));
+          return yield* Fiber.join(sub);
         }),
       );
 
@@ -160,11 +159,13 @@ describe("Effect-native superpowers", () => {
             Effect.provide(Layer.merge(resolver, emptyFunctions)),
           );
 
-          const sub = yield* Effect.fork(session.changes!.pipe(Stream.take(1), Stream.runCollect));
+          const sub = yield* Effect.forkChild(
+            session.changes!.pipe(Stream.take(1), Stream.runCollect),
+          );
           yield* Effect.sleep("15 millis");
 
           // First update stalls on cell:Z1
-          const slowFiber = yield* Effect.fork(
+          const slowFiber = yield* Effect.forkChild(
             session.update([{ _tag: "Formula", key: "cell:A1", formula: "=Z1+1" }]),
           );
           yield* Deferred.await(started);
@@ -175,12 +176,12 @@ describe("Effect-native superpowers", () => {
           ]);
           yield* Deferred.succeed(gate, undefined);
           const slowExit = yield* Fiber.await(slowFiber);
-          const events = Chunk.toReadonlyArray(yield* Fiber.join(sub));
+          const events = yield* Fiber.join(sub);
           return { fast, slowExit, events };
         }),
       );
 
-      expect(Exit.isInterrupted(result.slowExit)).toBe(true);
+      expect(Exit.hasInterrupts(result.slowExit)).toBe(true);
       expect(result.fast.revision).toBe(1);
       expect(result.events).toHaveLength(1);
       expect(result.events[0]!.revision).toBe(1);
@@ -192,31 +193,33 @@ describe("Effect-native superpowers", () => {
         Effect.gen(function* () {
           // SpreadsheetHost
           const sheet = yield* spreadsheet();
-          const sheetSub = yield* Effect.fork(
+          const sheetSub = yield* Effect.forkChild(
             sheet.changes.pipe(Stream.take(2), Stream.runCollect),
           );
           yield* Effect.sleep("15 millis");
           yield* sheet.set({ A1: number(3), B1: { formula: "=A1+4" } });
           yield* sheet.defineName("RATE", number(2));
-          const sheetEvents = Chunk.toReadonlyArray(yield* Fiber.join(sheetSub));
+          const sheetEvents = yield* Fiber.join(sheetSub);
 
           // FormulaHost (form)
           const f = yield* form(["price", "total"]);
-          const formSub = yield* Effect.fork(f.changes.pipe(Stream.take(1), Stream.runCollect));
+          const formSub = yield* Effect.forkChild(
+            f.changes.pipe(Stream.take(1), Stream.runCollect),
+          );
           yield* Effect.sleep("15 millis");
           yield* f.set({ price: number(50), total: { formula: "=[price]*2" } });
-          const formEvents = Chunk.toReadonlyArray(yield* Fiber.join(formSub));
+          const formEvents = yield* Fiber.join(formSub);
 
           // WorkbookHost
           const wb = yield* workbook(["Q1", "Summary"]);
-          const wbSub = yield* Effect.fork(wb.changes.pipe(Stream.take(2), Stream.runCollect));
+          const wbSub = yield* Effect.forkChild(wb.changes.pipe(Stream.take(2), Stream.runCollect));
           yield* Effect.sleep("15 millis");
           yield* wb.setMany({
             Q1: { A1: number(100) },
             Summary: { A1: { formula: "=[Q1.A1]*2" } },
           });
           yield* wb.set("Q1", "A1", number(250));
-          const wbEvents = Chunk.toReadonlyArray(yield* Fiber.join(wbSub));
+          const wbEvents = yield* Fiber.join(wbSub);
 
           return { sheetEvents, formEvents, wbEvents };
         }),

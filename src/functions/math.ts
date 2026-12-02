@@ -1,4 +1,4 @@
-import { Either, Option } from "effect";
+import { Option, Result } from "effect";
 import { type FunctionPack, mergePacks } from "../FunctionPack.js";
 import { evaluateMediumMath, mediumMathNames } from "../MediumMath.js";
 import { numberSequence } from "../NumberSequence.js";
@@ -159,8 +159,8 @@ function evaluateSmallMath(
     case "PRODUCT": {
       if (!args.length) return error("#VALUE!");
       const sequence = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(sequence)) return sequence.left;
-      const values = sequence.right;
+      if (Result.isFailure(sequence)) return sequence.failure;
+      const values = sequence.success;
       return number(values.length ? values.reduce((product, value) => product * value, 1) : 0);
     }
     default:

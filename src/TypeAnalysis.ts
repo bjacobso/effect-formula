@@ -272,7 +272,7 @@ export const analyzeFormulaTypes = (
     };
     const unique = (types: readonly FormulaType[]): readonly FormulaType[] => [...new Set(types)];
     const referenceTypes = (key: string, node: Ast, path: string): readonly FormulaType[] => {
-      const declared = Option.fromNullable(inputTypes[key]);
+      const declared = Option.fromNullishOr(inputTypes[key]);
       if (Option.isSome(declared))
         return typeof declared.value === "string" ? [declared.value] : declared.value;
       report(node, path, "possible", `No declared type for ${key}`);
@@ -342,7 +342,7 @@ export const analyzeFormulaTypes = (
     ): { readonly types: readonly (readonly FormulaType[])[]; readonly hasUnknown: boolean } => {
       let hasUnknown = false;
       const types = keys.map((key): readonly FormulaType[] => {
-        const declared = Option.fromNullable(inputTypes[key]);
+        const declared = Option.fromNullishOr(inputTypes[key]);
         if (Option.isNone(declared)) {
           hasUnknown = true;
           return ["Unknown"];

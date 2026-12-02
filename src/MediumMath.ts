@@ -1,4 +1,4 @@
-import { Either, Option } from "effect";
+import { Option, Result } from "effect";
 import { numberSequence } from "./NumberSequence.js";
 import type { Scalar, Value } from "./Value.js";
 import { error, isError, number, scalar, toNumber } from "./Value.js";
@@ -177,8 +177,8 @@ function dispatchMediumMath(
     case "GCD": {
       if (!args.length) return error("#VALUE!");
       const sequence = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(sequence)) return sequence.left;
-      const values = sequence.right;
+      if (Result.isFailure(sequence)) return sequence.failure;
+      const values = sequence.success;
       if (!values.length) return error("#VALUE!");
       let result = 0;
       for (const value of values) {
@@ -191,8 +191,8 @@ function dispatchMediumMath(
     case "LCM": {
       if (!args.length) return error("#VALUE!");
       const sequence = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(sequence)) return sequence.left;
-      const values = sequence.right;
+      if (Result.isFailure(sequence)) return sequence.failure;
+      const values = sequence.success;
       if (!values.length) return error("#VALUE!");
       let result = 1;
       for (const value of values) {
@@ -289,8 +289,8 @@ function dispatchMediumMath(
     case "SUMSQ": {
       if (!args.length) return error("#VALUE!");
       const sequence = numberSequence(args, referenceArguments, "propagate");
-      if (Either.isLeft(sequence)) return sequence.left;
-      return number(sequence.right.reduce((sum, value) => sum + value * value, 0));
+      if (Result.isFailure(sequence)) return sequence.failure;
+      return number(sequence.success.reduce((sum, value) => sum + value * value, 0));
     }
 
     case "SUMPRODUCT": {

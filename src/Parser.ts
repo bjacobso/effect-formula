@@ -331,7 +331,7 @@ class Reader {
         );
         continue;
       }
-      const precedenceOption = Option.fromNullable(precedence[op]);
+      const precedenceOption = Option.fromNullishOr(precedence[op]);
       if (Option.isNone(precedenceOption) || precedenceOption.value < min) break;
       const p = precedenceOption.value;
       this.index++;
@@ -582,7 +582,7 @@ export function parseSync(formula: string, options: ParseOptions = {}): Ast {
     options.dialect === "excel" ? "," : ";",
     options.maxDepth ?? 100,
     options.dialect ?? "openformula",
-    Option.fromNullable(options.currentSheet),
+    Option.fromNullishOr(options.currentSheet),
     options.captureSpans === true,
     sourceOffset,
   );

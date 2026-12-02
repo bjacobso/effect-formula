@@ -1,4 +1,4 @@
-import { Either } from "effect";
+import { Result } from "effect";
 import type { Scalar, Value } from "./Value.js";
 import { entries, isError, toNumber } from "./Value.js";
 
@@ -9,22 +9,22 @@ export function numberSequence(
   args: readonly Value[],
   referenceArguments: readonly boolean[],
   errors: "propagate" | "ignore",
-): Either.Either<readonly number[], FormulaError> {
+): Result.Result<readonly number[], FormulaError> {
   const numbers: number[] = [];
   for (const [index, arg] of args.entries()) {
     const referenced = arg._tag === "Range" || referenceArguments[index] === true;
     for (const value of entries(arg)) {
       if (isError(value)) {
-        if (errors === "propagate") return Either.left(value);
+        if (errors === "propagate") return Result.fail(value);
       } else if (value._tag === "Number") {
         numbers.push(value.value);
       } else if (!referenced && value._tag !== "Blank") {
         const converted = toNumber(value);
         if (isError(converted)) {
-          if (errors === "propagate") return Either.left(converted);
+          if (errors === "propagate") return Result.fail(converted);
         } else numbers.push(converted.value);
       }
     }
   }
-  return Either.right(numbers);
+  return Result.succeed(numbers);
 }

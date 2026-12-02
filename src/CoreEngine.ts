@@ -1,4 +1,4 @@
-import { Context, Data, Effect, Either, Layer, Option } from "effect";
+import { Context, Data, Effect, Layer, Option, Result } from "effect";
 import {
   addressKey,
   columnLetters,
@@ -46,10 +46,10 @@ export class EvaluationFailure extends Data.TaggedError("EvaluationFailure")<{
 export interface ReferenceResolverService<E = ResolutionFailure | EvaluationFailure, R = never> {
   readonly get: (key: string) => Effect.Effect<Value, E, R>;
 }
-export class ReferenceResolver extends Context.Tag("effect-formula/ReferenceResolver")<
+export class ReferenceResolver extends Context.Service<
   ReferenceResolver,
   ReferenceResolverService
->() {}
+>()("effect-formula/ReferenceResolver") {}
 export type CustomFunction<E = EvaluationFailure, R = never> = (
   args: readonly Value[],
 ) => Effect.Effect<Value, E, R>;
@@ -65,10 +65,9 @@ export interface FunctionRegistryService<E = EvaluationFailure, R = never> {
    */
   readonly explicitOnly?: boolean;
 }
-export class FunctionRegistry extends Context.Tag("effect-formula/FunctionRegistry")<
-  FunctionRegistry,
-  FunctionRegistryService
->() {}
+export class FunctionRegistry extends Context.Service<FunctionRegistry, FunctionRegistryService>()(
+  "effect-formula/FunctionRegistry",
+) {}
 export const emptyFunctions = Layer.succeed(FunctionRegistry, { functions: new Map() });
 export interface FunctionConfiguration {
   readonly register?: Readonly<Record<string, CustomFunction>>;
@@ -164,28 +163,28 @@ export function resolveReferenceKeys(
   max = 10000,
   grid?: GridBounds,
   sheetOrder?: ReadonlyArray<string>,
-): Either.Either<readonly (readonly string[])[], FormulaErrorCode> {
+): Result.Result<readonly (readonly string[])[], FormulaErrorCode> {
   if (node._tag === "Reference") {
     return Option.isSome(parseAddress(node.key)) && node.key.startsWith("cell:")
-      ? Either.right([[node.key]])
-      : Either.left("#VALUE!");
+      ? Result.succeed([[node.key]])
+      : Result.fail("#VALUE!");
   }
   if (node._tag === "Range") {
     const keys = rangeKeys(node.start, node.end, max, grid, sheetOrder);
-    return Option.isSome(keys) ? Either.right(keys.value) : Either.left("#REF!");
+    return Option.isSome(keys) ? Result.succeed(keys.value) : Result.fail("#REF!");
   }
   if (node._tag === "Binary" && node.operator === "!") {
     const left = resolveReferenceKeys(node.left, max, grid, sheetOrder);
-    if (Either.isLeft(left)) return left;
+    if (Result.isFailure(left)) return left;
     const right = resolveReferenceKeys(node.right, max, grid, sheetOrder);
-    if (Either.isLeft(right)) return right;
-    const rightKeys = new Set(right.right.flat());
-    const common = left.right
+    if (Result.isFailure(right)) return right;
+    const rightKeys = new Set(right.success.flat());
+    const common = left.success
       .map((row) => row.filter((key) => rightKeys.has(key)))
       .filter((row) => row.length > 0);
-    return common.length > 0 ? Either.right(common) : Either.left("#NULL!");
+    return common.length > 0 ? Result.succeed(common) : Result.fail("#NULL!");
   }
-  return Either.left("#VALUE!");
+  return Result.fail("#VALUE!");
 }
 
 export function referenceKeys(
@@ -195,7 +194,7 @@ export function referenceKeys(
   sheetOrder?: ReadonlyArray<string>,
 ): Option.Option<readonly (readonly string[])[]> {
   const resolved = resolveReferenceKeys(node, max, grid, sheetOrder);
-  return Either.isRight(resolved) ? Option.some(resolved.right) : Option.none();
+  return Result.isSuccess(resolved) ? Option.some(resolved.success) : Option.none();
 }
 
 /** Expand a result reference from its top-left cell to the criteria range geometry. */
@@ -346,8 +345,8 @@ function aggregate(
     referenceArguments,
     name === "COUNT" ? "ignore" : "propagate",
   );
-  if (Either.isLeft(sequence)) return sequence.left;
-  const numbers = sequence.right;
+  if (Result.isFailure(sequence)) return sequence.failure;
+  const numbers = sequence.success;
   switch (name) {
     case "COUNT":
       return number(numbers.length);
@@ -371,9 +370,10 @@ export function evaluateCore(
   ResolutionFailure | EvaluationFailure,
   ReferenceResolver | FunctionRegistry
 > {
-  return Effect.flatMap(FunctionRegistry, (registry) =>
-    evaluateCoreWithRegistry(ast, registry, options),
-  );
+  return Effect.gen(function* () {
+    const registry = yield* FunctionRegistry;
+    return yield* evaluateCoreWithRegistry(ast, registry, options);
+  });
 }
 
 /** Evaluate using the core engine with an explicit registry, preserving custom function errors and requirements. */
@@ -382,9 +382,10 @@ export function evaluateCoreWithRegistry<E, R>(
   registry: FunctionRegistryService<E, R>,
   options: EvalOptions = {},
 ): Effect.Effect<Value, ResolutionFailure | EvaluationFailure | E, ReferenceResolver | R> {
-  return Effect.flatMap(ReferenceResolver, (resolver) =>
-    evaluateCoreWithServices(ast, registry, resolver, options),
-  );
+  return Effect.gen(function* () {
+    const resolver = yield* ReferenceResolver;
+    return yield* evaluateCoreWithServices(ast, registry, resolver, options);
+  });
 }
 
 /** Evaluate using the core engine with explicit services and zero default function packs. */
@@ -458,9 +459,9 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
                 options.grid,
                 options.sheetOrder,
               );
-              if (Either.isLeft(intersected)) return error(intersected.left);
+              if (Result.isFailure(intersected)) return error(intersected.failure);
               const rows: Scalar[][] = [];
-              for (const row of intersected.right) {
+              for (const row of intersected.success) {
                 const values: Scalar[] = [];
                 for (const key of row) values.push(scalar(yield* resolver.get(key)));
                 rows.push(values);
@@ -475,7 +476,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
           case "Call": {
             const name = node.name;
             if (registry.disabled?.has(name)) return error("#NAME?");
-            const custom = Option.fromNullable(registry.functions.get(name));
+            const custom = Option.fromNullishOr(registry.functions.get(name));
             if (Option.isSome(custom)) {
               const args: Value[] = [];
               for (const arg of node.args) args.push(yield* visit(arg));
@@ -577,8 +578,8 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
                   options.grid,
                   options.sheetOrder,
                 );
-                if (Either.isLeft(intersected)) return error(intersected.left);
-                const topLeft = intersected.right[0]?.[0];
+                if (Result.isFailure(intersected)) return error(intersected.failure);
+                const topLeft = intersected.success[0]?.[0];
                 if (!topLeft) return error("#REF!");
                 const addr = parseAddress(topLeft);
                 if (Option.isNone(addr)) return error("#REF!");
@@ -614,9 +615,11 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
                   options.grid,
                   options.sheetOrder,
                 );
-                if (Either.isLeft(intersected)) return error(intersected.left);
+                if (Result.isFailure(intersected)) return error(intersected.failure);
                 return number(
-                  name === "ROWS" ? intersected.right.length : (intersected.right[0]?.length ?? 0),
+                  name === "ROWS"
+                    ? intersected.success.length
+                    : (intersected.success[0]?.length ?? 0),
                 );
               }
               if (evaluated._tag === "Range")
