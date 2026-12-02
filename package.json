@@ -35,6 +35,74 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    },
+    "./functions": {
+      "types": "./dist/functions/index.d.ts",
+      "import": "./dist/functions/index.js"
+    },
+    "./functions/math": {
+      "types": "./dist/functions/math.d.ts",
+      "import": "./dist/functions/math.js"
+    },
+    "./functions/text": {
+      "types": "./dist/functions/text.d.ts",
+      "import": "./dist/functions/text.js"
+    },
+    "./functions/date": {
+      "types": "./dist/functions/date.d.ts",
+      "import": "./dist/functions/date.js"
+    },
+    "./functions/lookup": {
+      "types": "./dist/functions/lookup.d.ts",
+      "import": "./dist/functions/lookup.js"
+    },
+    "./functions/stats": {
+      "types": "./dist/functions/stats.d.ts",
+      "import": "./dist/functions/stats.js"
+    },
+    "./functions/finance": {
+      "types": "./dist/functions/finance.d.ts",
+      "import": "./dist/functions/finance.js"
+    },
+    "./functions/database": {
+      "types": "./dist/functions/database.d.ts",
+      "import": "./dist/functions/database.js"
+    },
+    "./functions/info": {
+      "types": "./dist/functions/info.d.ts",
+      "import": "./dist/functions/info.js"
+    },
+    "./named": {
+      "types": "./dist/NamedEngine.d.ts",
+      "import": "./dist/NamedEngine.js"
+    },
+    "./typed": {
+      "types": "./dist/TypedFormula.d.ts",
+      "import": "./dist/TypedFormula.js"
+    },
+    "./analysis": {
+      "types": "./dist/TypeAnalysis.d.ts",
+      "import": "./dist/TypeAnalysis.js"
+    },
+    "./graph": {
+      "types": "./dist/GraphAnalysis.d.ts",
+      "import": "./dist/GraphAnalysis.js"
+    },
+    "./trace": {
+      "types": "./dist/Trace.d.ts",
+      "import": "./dist/Trace.js"
+    },
+    "./rewrite": {
+      "types": "./dist/Rewrite.d.ts",
+      "import": "./dist/Rewrite.js"
+    },
+    "./formatter": {
+      "types": "./dist/Formatter.d.ts",
+      "import": "./dist/Formatter.js"
     }
   },
   "publishConfig": {
