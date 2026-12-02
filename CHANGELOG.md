@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+### Minor Changes
+
+- 34c0409: Add composable, tree-shakeable function packs (`effect-formula/functions/*`) and a zero-pack core entrypoint (`effect-formula/core`) with explicit subpath exports in `package.json`, allowing consumers to bundle only the formula function domains they need.
+- 062ef8a: Upgrade to Effect v4 (`effect@^4.2.0`) and latest toolchain dependencies (`typescript@7.0.2`, `vitest@5.1.2`, `oxlint@1.96.0`, `oxfmt@0.81.0`, `@types/node@^24.10.0`). Migrates internal services, results, schemas, semaphores, and tests to Effect v4 APIs.
+
 ## 0.1.1
 
 ### Patch Changes
