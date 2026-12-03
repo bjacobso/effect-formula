@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { builtinModules } from "node:module";
 import { resolve } from "node:path";
+import { runInNewContext } from "node:vm";
 import { rolldown } from "rolldown";
 import { describe, expect, it } from "vitest";
 
@@ -64,6 +65,114 @@ describe("browser bundle verification", () => {
       } finally {
         await bundle.close();
       }
+    }
+  }, 30_000);
+
+  it("evaluates formulas in a browser bundle with no Node globals", async () => {
+    const virtualEntry = resolve(repoRoot, "__virtual_browser_formula_test__.js");
+    const built = await rolldown({
+      input: virtualEntry,
+      platform: "browser",
+      plugins: [
+        {
+          name: "virtual-entry",
+          resolveId(id) {
+            if (id === virtualEntry) return id;
+            return null;
+          },
+          load(id) {
+            if (id === virtualEntry) {
+              return `
+import { Effect } from "effect";
+import { evaluateNamedCore, toCorePlainValue } from "./dist/core.js";
+import { mathPack } from "./dist/functions/math.js";
+import { textPack } from "./dist/functions/text.js";
+import { evaluateNamed } from "./dist/index.js";
+
+export const run = async () => {
+  const sum = toCorePlainValue(
+    await Effect.runPromise(
+      evaluateNamedCore('=CONCATENATE("Total: ", SUM(a, b, 12))', { a: 10, b: 20 }, {
+        packs: [mathPack, textPack],
+      }),
+    ),
+  );
+  const full = toCorePlainValue(
+    await Effect.runPromise(evaluateNamed("=ROUND(PI(), 2)", {})),
+  );
+  return { sum, full };
+};
+`;
+            }
+            return null;
+          },
+        },
+      ],
+    });
+    let code: string;
+    try {
+      const { output } = await built.generate({ format: "iife", name: "formulaBrowserTest" });
+      code = output.find((item) => item.type === "chunk")!.code;
+    } finally {
+      await built.close();
+    }
+    const api = runInNewContext(`${code}; formulaBrowserTest`, {
+      Intl,
+      TextEncoder,
+      TextDecoder,
+      URL,
+      setTimeout,
+      clearTimeout,
+      queueMicrotask,
+      structuredClone,
+    }) as {
+      run: () => Promise<{ sum: unknown; full: unknown }>;
+    };
+    const result = await api.run();
+    expect(result.sum).toBe("Total: 42");
+    expect(result.full).toBe(3.14);
+  }, 30_000);
+
+  it("tree-shakes unused function packs when bundling effect-formula/core with mathPack", async () => {
+    const virtualEntry = resolve(repoRoot, "__virtual_formula_treeshake__.js");
+    const built = await rolldown({
+      input: virtualEntry,
+      platform: "browser",
+      external: [/^effect(\/.*)?$/],
+      plugins: [
+        {
+          name: "virtual-entry",
+          resolveId(id) {
+            if (id === virtualEntry) return id;
+            return null;
+          },
+          load(id) {
+            if (id === virtualEntry) {
+              return `
+export { evaluateNamedCore } from "./dist/core.js";
+export { mathPack } from "./dist/functions/math.js";
+`;
+            }
+            return null;
+          },
+        },
+      ],
+    });
+    try {
+      const { output } = await built.generate({ format: "esm", minify: true });
+      const chunk = output.find((item) => item.type === "chunk")!;
+      const prefix = `${repoRoot}/`;
+      const usedDistModules = Object.entries(chunk.modules)
+        .filter(([file, info]) => {
+          const rel = file.startsWith(prefix) ? file.slice(prefix.length) : file;
+          return rel.startsWith("dist/") && info.renderedLength > 0;
+        })
+        .map(([file]) => (file.startsWith(prefix) ? file.slice(prefix.length) : file));
+      expect(usedDistModules).not.toContain("dist/functions/finance.js");
+      expect(usedDistModules).not.toContain("dist/functions/database.js");
+      expect(usedDistModules).not.toContain("dist/functions/lookup.js");
+    } finally {
+      await built.close();
     }
   }, 30_000);
 });
