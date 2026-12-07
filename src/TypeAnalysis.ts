@@ -280,7 +280,7 @@ export const analyzeFormulaTypes = (
     };
     const knownBoolean = (node: Ast): Option.Option<boolean> => {
       if (node._tag === "Literal") {
-        const converted = toBoolean(node.value);
+        const converted = toBoolean(node.value, options.compatibility);
         return isError(converted) ? Option.none() : Option.some(converted.value);
       }
       if (
@@ -305,12 +305,27 @@ export const analyzeFormulaTypes = (
       for (const type of types) {
         if (type === "Error" || type === "Unknown") {
           result.push(type);
-        } else if (type === "Range" || (target === "Boolean" && type === "Text")) {
+        } else if (type === "Range") {
           result.push("Error");
           definite = true;
+        } else if (target === "Boolean" && type === "Text") {
+          if (options.compatibility === "hyperformula") {
+            if (node._tag === "Literal" && node.value._tag === "Text") {
+              if (isError(toBoolean(node.value, options.compatibility))) {
+                result.push("Error");
+                definite = true;
+              } else result.push("Boolean");
+            } else {
+              result.push("Boolean", "Error");
+              possible = true;
+            }
+          } else {
+            result.push("Error");
+            definite = true;
+          }
         } else if (target === "Number" && type === "Text") {
           if (node._tag === "Literal" && node.value._tag === "Text") {
-            if (isError(toNumber(node.value))) {
+            if (isError(toNumber(node.value, options.compatibility))) {
               result.push("Error");
               definite = true;
             } else result.push("Number");
@@ -332,7 +347,7 @@ export const analyzeFormulaTypes = (
     const knownInteger = (node: Ast): Option.Option<number> => {
       if (node._tag === "Missing") return Option.some(0);
       if (node._tag !== "Literal") return Option.none();
-      const converted = toNumber(node.value);
+      const converted = toNumber(node.value, options.compatibility);
       return isError(converted) ? Option.none() : Option.some(Math.trunc(converted.value));
     };
     const expandCellTypes = (

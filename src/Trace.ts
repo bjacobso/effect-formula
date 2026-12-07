@@ -178,7 +178,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
             if (node.operator === "+") {
               return makeResult(node, inner.value, [inner.trace]);
             }
-            const num = toNumber(scalar(inner.value));
+            const num = toNumber(scalar(inner.value), options.compatibility);
             const value = isError(num)
               ? num
               : number(node.operator === "-" ? -num.value : num.value / 100);
@@ -269,7 +269,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
               }
               const indexRes = yield* visit(node.args[0]!);
               const children: EvaluationTrace[] = [indexRes.trace];
-              const index = toNumber(scalar(indexRes.value));
+              const index = toNumber(scalar(indexRes.value), options.compatibility);
               if (isError(index)) {
                 return makeResult(node, index, children);
               }
@@ -288,7 +288,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
               }
               const condRes = yield* visit(node.args[0]!);
               const children: EvaluationTrace[] = [condRes.trace];
-              const condition = toBoolean(scalar(condRes.value));
+              const condition = toBoolean(scalar(condRes.value), options.compatibility);
               if (isError(condition)) {
                 return makeResult(node, condition, children);
               }
@@ -350,7 +350,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
               for (let i = 0; i < node.args.length; i += 2) {
                 const condRes = yield* visit(node.args[i]!);
                 children.push(condRes.trace);
-                const condition = toBoolean(scalar(condRes.value));
+                const condition = toBoolean(scalar(condRes.value), options.compatibility);
                 if (isError(condition)) {
                   return makeResult(node, condition, children);
                 }
@@ -426,7 +426,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
                   ) {
                     continue;
                   }
-                  const value = toBoolean(entry);
+                  const value = toBoolean(entry, options.compatibility);
                   if (isError(value)) {
                     return makeResult(node, value, children);
                   }
@@ -611,7 +611,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
                   ) {
                     continue;
                   }
-                  const value = toBoolean(entry);
+                  const value = toBoolean(entry, options.compatibility);
                   if (isError(value)) {
                     return makeResult(node, value, children);
                   }
@@ -677,7 +677,7 @@ export function evaluateWithTraceServices<E, R, ER, RR>(
                 return makeResult(node, error("#VALUE!"), []);
               }
               const argRes = yield* visit(node.args[0]!);
-              const value = toBoolean(scalar(argRes.value));
+              const value = toBoolean(scalar(argRes.value), options.compatibility);
               return makeResult(node, isError(value) ? value : bool(!value.value), [argRes.trace]);
             }
 

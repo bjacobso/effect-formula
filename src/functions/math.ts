@@ -1,5 +1,5 @@
 import { Option, Result } from "effect";
-import { type FunctionPack, mergePacks } from "../FunctionPack.js";
+import { type Compatibility, type FunctionPack, mergePacks } from "../FunctionPack.js";
 import { evaluateMediumMath, mediumMathNames } from "../MediumMath.js";
 import { numberSequence } from "../NumberSequence.js";
 import type { Scalar, Value } from "../Value.js";
@@ -53,16 +53,17 @@ function evaluateSmallMath(
   name: string,
   args: readonly Value[],
   referenceArguments: readonly boolean[],
+  compatibility?: Compatibility,
 ): Scalar {
   const unary = (fn: (value: number) => number): Scalar => {
     if (args.length !== 1) return error("#VALUE!");
-    const value = toNumber(scalar(args[0]!));
+    const value = toNumber(scalar(args[0]!), compatibility);
     return isError(value) ? value : number(fn(value.value));
   };
   const binary = (fn: (left: number, right: number) => Scalar): Scalar => {
     if (args.length !== 2) return error("#VALUE!");
-    const left = toNumber(scalar(args[0]!));
-    const right = toNumber(scalar(args[1]!));
+    const left = toNumber(scalar(args[0]!), compatibility);
+    const right = toNumber(scalar(args[1]!), compatibility);
     if (isError(left)) return left;
     if (isError(right)) return right;
     return fn(left.value, right.value);
@@ -158,7 +159,7 @@ function evaluateSmallMath(
     }
     case "PRODUCT": {
       if (!args.length) return error("#VALUE!");
-      const sequence = numberSequence(args, referenceArguments, "propagate");
+      const sequence = numberSequence(args, referenceArguments, "propagate", compatibility);
       if (Result.isFailure(sequence)) return sequence.failure;
       const values = sequence.success;
       return number(values.length ? values.reduce((product, value) => product * value, 1) : 0);
@@ -174,7 +175,9 @@ export const smallMathPack: FunctionPack = {
   names: smallMathNames,
   evaluate: (name, args, context) =>
     smallMathNames.has(name)
-      ? Option.some(evaluateSmallMath(name, args, context.referenceArguments))
+      ? Option.some(
+          evaluateSmallMath(name, args, context.referenceArguments, context.options.compatibility),
+        )
       : Option.none(),
 };
 

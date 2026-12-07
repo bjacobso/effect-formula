@@ -13,8 +13,9 @@ export type Compatibility = "openformula" | "hyperformula";
 export interface EvalOptions extends DateOptions {
   /**
    * In "hyperformula" mode, Blank compares as the other operand's empty value (0, "", or
-   * FALSE), and `name:` references are direct values rather than references in numeric
-   * aggregates, so their Text converts or gives `#VALUE!`.
+   * FALSE), `name:` references are direct values rather than references in numeric
+   * aggregates, and empty text `""` coerces to `0` (numeric) or `FALSE` (boolean) rather
+   * than `#VALUE!`.
    */
   readonly compatibility?: Compatibility;
   readonly maxSteps?: number;
