@@ -1,4 +1,5 @@
 import { Result } from "effect";
+import type { Compatibility } from "./FunctionPack.js";
 import type { Scalar, Value } from "./Value.js";
 import { entries, isError, toNumber } from "./Value.js";
 
@@ -9,6 +10,7 @@ export function numberSequence(
   args: readonly Value[],
   referenceArguments: readonly boolean[],
   errors: "propagate" | "ignore",
+  compatibility?: Compatibility,
 ): Result.Result<readonly number[], FormulaError> {
   const numbers: number[] = [];
   for (const [index, arg] of args.entries()) {
@@ -19,7 +21,7 @@ export function numberSequence(
       } else if (value._tag === "Number") {
         numbers.push(value.value);
       } else if (!referenced && value._tag !== "Blank") {
-        const converted = toNumber(value);
+        const converted = toNumber(value, compatibility);
         if (isError(converted)) {
           if (errors === "propagate") return Result.fail(converted);
         } else numbers.push(converted.value);

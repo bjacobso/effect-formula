@@ -182,6 +182,40 @@ describe("HyperFormula compatibility", () => {
     expect(await sum("=SUM(A1;A2)", "hyperformula")).toEqual(number(3));
     expect(await sum("=SUM(LABEL;1)")).toEqual(number(1));
   });
+  it("coerces empty string to 0 in SUM/PRODUCT and FALSE in NOT", async () => {
+    const values = new Map<string, Value>([
+      ["name:EMPTY", text("")],
+      ["name:LABEL", text("not a number")],
+    ]);
+    const run = (formula: string, compatibility?: "hyperformula") =>
+      Effect.runPromise(
+        evaluate(parseSync(formula), compatibility ? { compatibility } : {}).pipe(
+          Effect.provide(layer(values)),
+        ),
+      );
+    // HyperFormula mode: "" coerces to 0 / FALSE
+    expect(await run("=SUM(EMPTY)", "hyperformula")).toEqual(number(0));
+    expect(await run("=SUM(EMPTY;5)", "hyperformula")).toEqual(number(5));
+    expect(await run('=SUM("";5)', "hyperformula")).toEqual(number(5));
+    expect(await run("=PRODUCT(EMPTY)", "hyperformula")).toEqual(number(0));
+    expect(await run("=PRODUCT(EMPTY;2000)", "hyperformula")).toEqual(number(0));
+    expect(await run('=PRODUCT("";2000)', "hyperformula")).toEqual(number(0));
+    expect(await run("=NOT(EMPTY)", "hyperformula")).toEqual(bool(true));
+    expect(await run('=NOT("")', "hyperformula")).toEqual(bool(true));
+    expect(await run("=EMPTY+5", "hyperformula")).toEqual(number(5));
+    expect(await run("=IF(EMPTY;1;2)", "hyperformula")).toEqual(number(2));
+    // Empty string remains Text (not Blank) for ISBLANK / COUNTA
+    expect(await run("=ISBLANK(EMPTY)", "hyperformula")).toEqual(bool(false));
+    expect(await run("=COUNTA(EMPTY)", "hyperformula")).toEqual(number(1));
+    // Non-empty non-numeric text still gives #VALUE!
+    expect(await run("=PRODUCT(LABEL;2000)", "hyperformula")).toEqual(error("#VALUE!"));
+    expect(await run("=NOT(LABEL)", "hyperformula")).toEqual(error("#VALUE!"));
+    // Default OpenFormula mode stays strict on direct empty-string coercion
+    expect(await run('=SUM("";5)')).toEqual(error("#VALUE!"));
+    expect(await run('=PRODUCT("";2000)')).toEqual(error("#VALUE!"));
+    expect(await run("=NOT(EMPTY)")).toEqual(error("#VALUE!"));
+    expect(await run('=NOT("")')).toEqual(error("#VALUE!"));
+  });
 });
 
 describe("session", () => {

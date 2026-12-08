@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import type { Compatibility } from "./FunctionPack.js";
 
 export const FormulaErrorCode = Schema.Literals([
   "#DIV/0!",
@@ -41,7 +42,10 @@ export const isError = (value: Value): value is Extract<Scalar, { _tag: "Error" 
   value._tag === "Error";
 export const scalar = (value: Value): Scalar => (value._tag === "Range" ? error("#VALUE!") : value);
 
-export function toNumber(value: Scalar): Extract<Scalar, { _tag: "Number" | "Error" }> {
+export function toNumber(
+  value: Scalar,
+  compatibility?: Compatibility,
+): Extract<Scalar, { _tag: "Number" | "Error" }> {
   switch (value._tag) {
     case "Blank":
       return number(0);
@@ -50,6 +54,7 @@ export function toNumber(value: Scalar): Extract<Scalar, { _tag: "Number" | "Err
     case "Boolean":
       return number(value.value ? 1 : 0);
     case "Text": {
+      if (compatibility === "hyperformula" && value.value === "") return number(0);
       const trimmed = value.value.trim();
       return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed) &&
         Number.isFinite(Number(trimmed))
@@ -60,7 +65,10 @@ export function toNumber(value: Scalar): Extract<Scalar, { _tag: "Number" | "Err
       return value;
   }
 }
-export function toBoolean(value: Scalar): Extract<Scalar, { _tag: "Boolean" | "Error" }> {
+export function toBoolean(
+  value: Scalar,
+  compatibility?: Compatibility,
+): Extract<Scalar, { _tag: "Boolean" | "Error" }> {
   switch (value._tag) {
     case "Blank":
       return bool(false);
@@ -69,6 +77,7 @@ export function toBoolean(value: Scalar): Extract<Scalar, { _tag: "Boolean" | "E
     case "Number":
       return bool(value.value !== 0);
     case "Text":
+      if (compatibility === "hyperformula" && value.value === "") return bool(false);
       return error("#VALUE!");
     case "Error":
       return value;

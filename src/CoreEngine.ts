@@ -281,7 +281,12 @@ function compareScalars(left: Scalar, right: Scalar): number {
   }
 }
 
-function arithmetic(op: string, left: Scalar, right: Scalar): Scalar {
+function arithmetic(
+  op: string,
+  left: Scalar,
+  right: Scalar,
+  compatibility?: Compatibility,
+): Scalar {
   if (isError(left)) return left;
   if (isError(right)) return right;
   if (op === "&") {
@@ -306,8 +311,8 @@ function arithmetic(op: string, left: Scalar, right: Scalar): Scalar {
         return bool(cmp >= 0);
     }
   }
-  const a = toNumber(left);
-  const b = toNumber(right);
+  const a = toNumber(left, compatibility);
+  const b = toNumber(right, compatibility);
   if (isError(a)) return a;
   if (isError(b)) return b;
   switch (op) {
@@ -330,6 +335,7 @@ function aggregate(
   name: string,
   args: readonly Value[],
   referenceArguments: readonly boolean[],
+  compatibility?: Compatibility,
 ): Scalar {
   if (!args.length) return error("#VALUE!");
   if (name === "COUNTA" || name === "COUNTBLANK") {
@@ -344,6 +350,7 @@ function aggregate(
     args,
     referenceArguments,
     name === "COUNT" ? "ignore" : "propagate",
+    compatibility,
   );
   if (Result.isFailure(sequence)) return sequence.failure;
   const numbers = sequence.success;
@@ -446,7 +453,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
           }
           case "Unary": {
             if (node.operator === "+") return yield* visit(node.value);
-            const value = toNumber(scalar(yield* visit(node.value)));
+            const value = toNumber(scalar(yield* visit(node.value)), options.compatibility);
             return isError(value)
               ? value
               : number(node.operator === "-" ? -value.value : value.value / 100);
@@ -472,6 +479,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
               node.operator,
               scalar(yield* visit(node.left)),
               scalar(yield* visit(node.right)),
+              options.compatibility,
             );
           case "Call": {
             const name = node.name;
@@ -484,7 +492,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
             }
             if (name === "CHOOSE") {
               if (node.args.length < 2) return error("#VALUE!");
-              const index = toNumber(scalar(yield* visit(node.args[0]!)));
+              const index = toNumber(scalar(yield* visit(node.args[0]!)), options.compatibility);
               if (isError(index)) return index;
               const selected = Math.trunc(index.value);
               if (selected < 1 || selected >= node.args.length) return error("#VALUE!");
@@ -492,7 +500,10 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
             }
             if (name === "IF") {
               if (node.args.length < 1 || node.args.length > 3) return error("#VALUE!");
-              const condition = toBoolean(scalar(yield* visit(node.args[0]!)));
+              const condition = toBoolean(
+                scalar(yield* visit(node.args[0]!)),
+                options.compatibility,
+              );
               if (isError(condition)) return condition;
               if (node.args.length === 1) return condition;
               return condition.value
@@ -518,7 +529,10 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
             if (name === "IFS") {
               if (node.args.length < 2 || node.args.length % 2 !== 0) return error("#VALUE!");
               for (let i = 0; i < node.args.length; i += 2) {
-                const condition = toBoolean(scalar(yield* visit(node.args[i]!)));
+                const condition = toBoolean(
+                  scalar(yield* visit(node.args[i]!)),
+                  options.compatibility,
+                );
                 if (isError(condition)) return condition;
                 if (condition.value) {
                   const branch = node.args[i + 1]!;
@@ -541,7 +555,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
                     !isError(entry)
                   )
                     continue;
-                  const value = toBoolean(entry);
+                  const value = toBoolean(entry, options.compatibility);
                   if (isError(value)) return value;
                   seen = true;
                   if (value.value) trueCount++;
@@ -596,7 +610,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
                 for (const entry of entries(evaluated)) {
                   if (evaluated._tag === "Range" && entry._tag !== "Number" && !isError(entry))
                     continue;
-                  const value = toBoolean(entry);
+                  const value = toBoolean(entry, options.compatibility);
                   if (isError(value)) return value;
                   seen = true;
                   result = name === "AND" ? result && value.value : result || value.value;
@@ -636,7 +650,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
             }
             if (name === "NOT") {
               if (node.args.length !== 1) return error("#VALUE!");
-              const value = toBoolean(scalar(yield* visit(node.args[0]!)));
+              const value = toBoolean(scalar(yield* visit(node.args[0]!)), options.compatibility);
               return isError(value) ? value : bool(!value.value);
             }
 
@@ -690,7 +704,7 @@ export function evaluateAstWithDefaultPacks<E, R, ER, RR>(
                 (arg._tag === "Binary" && arg.operator === "!"),
             );
             if (["SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "COUNTBLANK"].includes(name))
-              return aggregate(name, args, referenceArguments);
+              return aggregate(name, args, referenceArguments, options.compatibility);
 
             const context = { options, referenceArguments, argNodes: node.args };
             for (const pack of activePacks) {
